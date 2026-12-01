@@ -1,0 +1,26 @@
+PROGRAM GRI_WEB_RUN
+%NOLOCKGROUP
+%NOPAUSE=ERROR+COMMAND+TPENABLE
+%NOBUSYLAMP
+%COMMENT = 'Start GRI TP prog by web'
+
+-- Test helper: starts a GRI TP program from a browser or script, e.g.
+--   http://<robot>/KAREL/GRI_WEB_RUN?prog=GRI_EXAMPLE_ASYNC
+-- (the web KCL refuses RUN). Only programs named GRI_* or AAA_GRI_* are started.
+-- Needs KAREL unlocked under MENU > SETUP > Host Comm > HTTP (default on ROBOGUIDE).
+
+VAR
+  prog : STRING[36]  -- filled by the web server from the URL parameter "prog"
+  reply : FILE
+  status : INTEGER
+
+BEGIN
+  OPEN FILE reply('RW', 'RD:RESPONSE.HTM')
+  IF (SUB_STR(prog, 1, 4) <> 'GRI_') AND (SUB_STR(prog, 1, 8) <> 'AAA_GRI_') THEN
+    WRITE reply('refused: ', prog, CR)
+  ELSE
+    RUN_TASK(prog, 0, FALSE, FALSE, 1, status)
+    WRITE reply('RUN_TASK ', prog, ' status ', status, CR)
+  ENDIF
+  CLOSE FILE reply
+END GRI_WEB_RUN

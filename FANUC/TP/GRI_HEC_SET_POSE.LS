@@ -43,7 +43,7 @@ CONTROL_CODE	= 00000000 00000000;
   22:  END ;
   23:  LBL[99] ;
   24:  !Communication not ready ;
-  25:  R[150:gri error code]=23    ;
+  25:  R[150:gri error code]=(-100) ;
   26:  MESSAGE[HEC Comm Not Ready] ;
 /POS
 /END 
