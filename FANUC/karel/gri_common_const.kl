@@ -1,37 +1,47 @@
 -- File: gri_common_const.kl
--- Common constants for GRI KAREL clients
+-- GRI protocol V1 for the FANUC client: constants, request/response packing and the
+-- register mapping. %INCLUDEd by gri_comm_background.kl (uses its g_file_var, g_log_file,
+-- g_debug_bytes_enabled and g_comm_failed).
 
 CONST
   -- Communication Settings
   SERVER_PORT = 7100       -- Port for the GRI server
+  -- rc_cube / rc_visard IP. If set, the background program configures client C3: itself
+  -- (protocol SM, server IP, port) and no Host Comm setup on the pendant is needed.
+  -- Leave empty ('') to use the client as configured under MENU > SETUP > Host Comm.
+  SERVER_IP = ''
   CLIENT_TAG = 'C3:'        -- KAREL client tag (e.g., C1:, C3:)
-  TIMEOUT_VALUE_MS = 75000  -- Socket timeout in milliseconds
-  TIMEOUT_ERR = 2031        -- KAREL IO_STATUS code for timeout
 
-  -- GRI Protocol V1 Constants
-  -- 4-byte ASCII magic 'G','R','I','\0'
-  REQ_MAGIC_B1 = 71
-  REQ_MAGIC_B2 = 82
-  REQ_MAGIC_B3 = 73
-  REQ_MAGIC_B4 = 0
-  RESP_MAGIC_B1 = 71
-  RESP_MAGIC_B2 = 82
-  RESP_MAGIC_B3 = 73
-  RESP_MAGIC_B4 = 0
-  REQ_PROTO_VER = 1
-  RESP_PROTO_VER = 1
-  -- On-wire header uses 4-byte ASCII magic: 'G','R','I','\0'
-  REQ_MSG_TOTAL_LEN = 54
-  RESP_MSG_TOTAL_LEN = 80
+  -- Registers
+  REG_DEBUG_FLAG = 140      -- R[140] debug flag (0=off, 1=on)
+  REG_COMMAND = 141         -- Command register (TP -> KAREL)
+  REG_PARAM_0 = 142         -- job id / pipeline id
+  REG_PARAM_1 = 143         -- slot (HEC_SET_POSE)
+  REG_PARAM_2 = 144         -- reserved
+  REG_STATUS = 148          -- Processing flag (99 while processing, 0 idle)
+  REG_COMM_STATUS = 149     -- Handshake: 0 running, -1 stopped
+  REG_GRI_ERROR = 150       -- error_code of the last request
+  REG_DATA_1 = 151          -- data_1..data_10 in R[151]..R[160]
+  REG_SEND_DATA_1 = 161     -- dynamic args data_1..data_4 in R[161]..R[164]
+  PREG_POSE = 53            -- PR[53] returned pose
 
-  -- Pose Format (Protocol V1)
-  -- NOTE: Pose format is FIXED by the server specification for FANUC.
-  -- FANUC uses Euler ZYX backward in degrees: rot_1=W, rot_2=P, rot_3=R
-  REQ_POSE_FMT_EULER_ZYX_B_DEG = 26
+  -- GRI Protocol V1: header is 'G','R','I',0, version, length, pose format, action
+  MAGIC_B1 = 71
+  MAGIC_B2 = 82
+  MAGIC_B3 = 73
+  MAGIC_B4 = 0
+  PROTO_VER = 1
+  REQ_MSG_TOTAL_LEN = 54    -- header 8 + job_id 2 + pose 7*4 + data 4*4
+  RESP_MSG_TOTAL_LEN = 80   -- header 8 + job_id 2 + error_code 2 + pose 7*4 + data 10*4
+  RESP_POSE_OFFSET = 13     -- first pose byte in the response (1-based)
+  RESP_DATA_OFFSET = 41     -- first data byte in the response (1-based)
+  NUM_DATA_INTS_TO_SEND = 4
+  RESP_NUM_DATA_INTS_RECV = 10
+  -- FANUC: Euler ZYX backward in degrees, rot_1=W (X''), rot_2=P (Y'), rot_3=R (Z)
+  POSE_FMT_EULER_ZYX_B_DEG = 26
+  POSE_SCALE_FACTOR_REAL = 1000000.0  -- pose components and float args are int32 x 1e6
 
   -- GRI Protocol V1 Actions
-  REQ_ACTION_UNKNOWN = 0
-  REQ_ACTION_STATUS = 1
   REQ_ACTION_TRIGGER_JOB_SYNC = 2
   REQ_ACTION_TRIGGER_JOB_ASYNC = 3
   REQ_ACTION_GET_JOB_STATUS = 4
@@ -41,33 +51,7 @@ CONST
   REQ_ACTION_HEC_SET_POSE = 8
   REQ_ACTION_HEC_CALIBRATE = 9
 
-  -- KAREL Specific Sizes
-  KAREL_REAL_SIZE = 4
-  KAREL_INT_SIZE = 4
-  
-  -- Pose Scaling Constants
-  POSE_SCALE_FACTOR = 1000000  -- 10^6 scaling factor for int32 pose conversion
-  POSE_SCALE_FACTOR_REAL = 1000000.0  -- Real version for calculations
-
-  -- Request Message Structure (Client sends X,Y,Z,W,P,R,R4 as scaled int32)
-  REQ_HEADER_LEN = 8
-  REQ_NUM_POSE_INTS_SEND = 7  -- Client sends 7 int32s (X,Y,Z,W,P,R,R4) scaled by 10^6
-  REQ_POSE_PAYLOAD_LEN = 28 -- REQ_NUM_POSE_INTS_SEND * KAREL_INT_SIZE (7*4)
-  NUM_DATA_INTS_TO_SEND = 4
-  REQ_DATA_PAYLOAD_LEN = 16 -- NUM_DATA_INTS_TO_SEND * KAREL_INT_SIZE (4*4)
-
-  -- Response Message Structure (Server sends X,Y,Z,Q1,Q2,Q3,Q4 as scaled int32)
-  RESP_HEADER_LEN = 8  -- 4-byte magic + proto + msg_len + pose_fmt + action
-  RESP_STATUS_LEN = 4  -- Job ID (2) + Error Code (2)
-  RESP_HEADER_TOTAL_LEN = 12  -- RESP_HEADER_LEN + RESP_STATUS_LEN (8+4)
-  RESP_NUM_POSE_INTS_RECV = 7  -- Server sends 7 int32s (X,Y,Z,Q1,Q2,Q3,Q4) scaled by 10^6
-  RESP_POSE_PAYLOAD_LEN = 28 -- RESP_NUM_POSE_INTS_RECV * KAREL_INT_SIZE (7*4)
-  RESP_NUM_DATA_INTS_RECV = 10
-  RESP_DATA_PAYLOAD_LEN = 40 -- RESP_NUM_DATA_INTS_RECV * KAREL_INT_SIZE (10*4)
-  RESP_PADDING_LEN = 0 -- RESP_MSG_TOTAL_LEN - RESP_HEADER_TOTAL_LEN - RESP_POSE_PAYLOAD_LEN - RESP_DATA_PAYLOAD_LEN (80-12-28-40)
-
-  -- GRI Protocol V1 Error Codes (signed semantics)
-  -- Negative (<0) = error, 0 = success, Positive (>0) = warning
+  -- GRI Protocol V1 Error Codes: < 0 error, 0 success, > 0 warning
   GRI_ERR_NO_ERROR = 0
   GRI_ERR_UNKNOWN_ERROR = -1
   GRI_ERR_INTERNAL_ERROR = -2
@@ -87,33 +71,26 @@ CONST
   GRI_ERR_HEC_SET_POSE_ERROR = -16
   GRI_ERR_HEC_CALIBRATE_ERROR = -17
   GRI_ERR_HEC_INSUFFICIENT_DETECTION = -18
+  GRI_ERR_TYPE_CONVERSION_ERROR = -19
+  GRI_ERR_UNMAPPED_VALUE_ERROR = -20
   GRI_ERR_NO_POSES_FOUND = 1
   GRI_ERR_NO_RELATED_POSES = 2
   GRI_ERR_NO_RETURN_SPECIFIED = 3
   GRI_ERR_JOB_STILL_RUNNING = 4
+  GRI_ERR_MISSING_ADDITIONAL_DATA = 5  -- warning: pose and other data valid
+  -- Client-side only, never sent by the server: no valid response (socket error, bad header).
+  -- The background program then stops (R[149]=-1), GRI_OPEN_COMMUNICATION reconnects.
+  GRI_ERR_COMMUNICATION = -100
 
-  -- GRI Protocol V2 Job Status Codes (for KAREL)
+  -- Job status in data_2 of GET_JOB_STATUS
   JOB_STATUS_UNKNOWN = 0
   JOB_STATUS_INACTIVE = 1
   JOB_STATUS_RUNNING = 2
   JOB_STATUS_DONE = 3
   JOB_STATUS_FAILED = 4
 
-  -- Log prefixes
-  LPRE_SYNC = '[TJOB_SYNC] '
-  LPRE_ASYNC = '[TJOB_ASYNC] '
-  LPRE_GETSTAT = '[GET_STAT] '
-  LPRE_GETNEXT = '[GET_NEXT] '
-  LPRE_GETREL = '[GET_REL] '
-  LPRE_HEC = '[HEC] '
-  LPRE_HEC_INIT = '[HEC_INIT] '
-  LPRE_HEC_SET = '[HEC_SET] '
-  LPRE_HEC_CALIB = '[HEC_CALIB] '
-
   -- General KAREL status
   SUCCESS_STATUS = 0
-  -- Internal sentinel for communication failure during header read
-  ERR_COMM_FAILED = -32000
 
 -- Function to get job status message string from status code
 ROUTINE get_job_status_message(status_code : INTEGER) : STRING
@@ -184,846 +161,238 @@ ROUTINE get_error_message(error_code : INTEGER) : STRING
         RETURN('HEC_CALIBRATE_ERROR')
       CASE (GRI_ERR_HEC_INSUFFICIENT_DETECTION):
         RETURN('HEC_INSUFFICIENT_DETECTION')
+      CASE (GRI_ERR_TYPE_CONVERSION_ERROR):
+        RETURN('TYPE_CONVERSION_ERROR')
+      CASE (GRI_ERR_UNMAPPED_VALUE_ERROR):
+        RETURN('UNMAPPED_VALUE_ERROR')
+      CASE (GRI_ERR_MISSING_ADDITIONAL_DATA):
+        RETURN('MISSING_ADDITIONAL_DATA')
+      CASE (GRI_ERR_COMMUNICATION):
+        RETURN('COMMUNICATION_ERROR')
       ELSE:
         RETURN('UNKNOWN_ERROR_CODE')
     ENDSELECT
   END get_error_message
 
--- Common routine to build and send request header
-ROUTINE send_request_header(action : INTEGER; job_id : INTEGER; log_prefix : STRING) : INTEGER
+-- int32 -> 4 bytes little-endian, two's complement
+ROUTINE pack_int32(val : INTEGER) : STRING
   VAR
-    s_req_hdr_magic     : STRING[4]
-    s_req_hdr_proto_ver : STRING[1]
-    s_req_hdr_msg_len   : STRING[1]
-    s_req_hdr_pose_fmt  : STRING[1]
-    s_req_hdr_action    : STRING[1]
-    s_req_hdr_job_id    : STRING[2]
-    request_hdr_str     : STRING[REQ_HEADER_LEN]
-    local_status        : INTEGER
-    jid_lo              : INTEGER
-    jid_hi              : INTEGER
+    npos : INTEGER
+    packed : STRING[4]
   BEGIN
-    local_status = SUCCESS_STATUS
-    
-    -- Build header magic from constants (4-byte 'GRI\0')
-    s_req_hdr_magic     = CHR(REQ_MAGIC_B1) + CHR(REQ_MAGIC_B2) + CHR(REQ_MAGIC_B3) + CHR(REQ_MAGIC_B4)
-    s_req_hdr_proto_ver = CHR(REQ_PROTO_VER)
-    s_req_hdr_msg_len   = CHR(REQ_MSG_TOTAL_LEN)
-    s_req_hdr_pose_fmt  = CHR(REQ_POSE_FMT_EULER_ZYX_B_DEG)
-    s_req_hdr_action    = CHR(action)
-    
-    -- Validate job_id range - fail immediately if invalid (uint16)
-    IF (job_id < 0) OR (job_id > 65535) THEN
-        WRITE TPDISPLAY(log_prefix, 'ERROR: Job ID ', job_id, ' out of range 0-65535. Request aborted!', CR)
-        WRITE g_log_file(log_prefix, 'ERROR: Job ID ', job_id, ' out of range 0-65535. Request aborted!', CR)
-        RETURN(GRI_ERR_INVALID_REQUEST_ERROR)
+    IF val >= 0 THEN
+      packed = CHR(val MOD 256) + CHR((val DIV 256) MOD 256) + CHR((val DIV 65536) MOD 256) + CHR((val DIV 16777216) MOD 256)
+    ELSE
+      npos = -val - 1
+      packed = CHR(255 - (npos MOD 256)) + CHR(255 - ((npos DIV 256) MOD 256)) + CHR(255 - ((npos DIV 65536) MOD 256)) + CHR(255 - ((npos DIV 16777216) MOD 256))
     ENDIF
-    -- Build job_id as 2 bytes little-endian
-    jid_lo = (job_id MOD 256)
-    jid_hi = ((job_id DIV 256) MOD 256)
-    s_req_hdr_job_id    = CHR(jid_lo) + CHR(jid_hi)
-    request_hdr_str = s_req_hdr_magic + s_req_hdr_proto_ver + s_req_hdr_msg_len + s_req_hdr_pose_fmt + s_req_hdr_action
-    
-    -- Always-on request header summary (file only)
-    WRITE g_log_file(log_prefix, 'SENDING', CR)
-    WRITE g_log_file(log_prefix, 'header: proto=', REQ_PROTO_VER, ' len=', REQ_MSG_TOTAL_LEN, ' pose_fmt=', REQ_POSE_FMT_EULER_ZYX_B_DEG, ' action=', action, ' job_id=', job_id, CR)
+    RETURN(packed)
+  END pack_int32
 
-    -- Send 8-byte header
-    WRITE g_file_var(request_hdr_str::REQ_HEADER_LEN)
-    local_status = IO_STATUS(g_file_var)
-    IF local_status <> SUCCESS_STATUS THEN
-      WRITE TPDISPLAY(log_prefix, '[ERR_SND_HDR] St:', local_status, CR)
-      WRITE g_log_file(log_prefix, '[ERR_SND_HDR] St:', local_status, CR)
-      RETURN(local_status)
-    ENDIF
-
-    -- Send job_id separately (2 bytes, little-endian)
-    WRITE g_file_var(s_req_hdr_job_id::2)
-    local_status = IO_STATUS(g_file_var)
-    IF local_status <> SUCCESS_STATUS THEN
-      WRITE TPDISPLAY(log_prefix, '[ERR_SND_JID] St:', local_status, CR)
-      WRITE g_log_file(log_prefix, '[ERR_SND_JID] St:', local_status, CR)
-      RETURN(local_status)
-    ENDIF
-    
-    RETURN(local_status)
-  END send_request_header
-
--- Common routine to send pose data (convert real to scaled int32)
-ROUTINE send_pose_data(log_prefix : STRING) : INTEGER
+-- 4 bytes little-endian at buf[idx..idx+3] -> signed int32
+ROUTINE unpack_int32(buf : STRING; idx : INTEGER) : INTEGER
   VAR
-    local_status : INTEGER
-    current_pose : XYZWPR
-    saved_group_uframe : XYZWPR
-    saved_group_utool : XYZWPR
-    identity_pose : XYZWPR
-    scaled_x, scaled_y, scaled_z : INTEGER
-    scaled_w, scaled_p, scaled_r : INTEGER
-    scaled_r4 : INTEGER
-    b1_i, b2_i, b3_i, b4_i : INTEGER
-    npos, t1, t2, t3, t4 : INTEGER
-    s_int_byte1 : STRING[1]
-    s_int_byte2 : STRING[1]
-    s_int_byte3 : STRING[1]
-    s_int_byte4 : STRING[1]
-    packed_int_str : STRING[KAREL_INT_SIZE]
-    dbg_msg : STRING[200]
-    sys_entry : INTEGER
-    sys_status : INTEGER
-    -- Removed: orig_uf_num, orig_ut_num, frames_forced (no frame switching)
+    b4 : INTEGER
   BEGIN
-    local_status = SUCCESS_STATUS
-    sys_entry = 0
-    sys_status = 0
-    -- no frame forcing used
-    
-    -- Compute base to flange in a KAREL-local frame context without affecting TP
-    -- Use $UFRAME/$UTOOL identity to express CURPOS in world/base and flange
-    saved_group_uframe = $UFRAME
-    saved_group_utool = $UTOOL
-    identity_pose.X = 0
-    identity_pose.Y = 0
-    identity_pose.Z = 0
-    identity_pose.W = 0
-    identity_pose.P = 0
-    identity_pose.R = 0
-    $UFRAME = identity_pose
-    $UTOOL = identity_pose
-    current_pose = CURPOS(0, 0)
-    $UFRAME = saved_group_uframe
-    $UTOOL = saved_group_utool
-    
-    -- Convert real values to scaled int32 values
-    scaled_x = ROUND(current_pose.X * POSE_SCALE_FACTOR_REAL)
-    scaled_y = ROUND(current_pose.Y * POSE_SCALE_FACTOR_REAL)
-    scaled_z = ROUND(current_pose.Z * POSE_SCALE_FACTOR_REAL)
-    scaled_w = ROUND(current_pose.W * POSE_SCALE_FACTOR_REAL)
-    scaled_p = ROUND(current_pose.P * POSE_SCALE_FACTOR_REAL)
-    scaled_r = ROUND(current_pose.R * POSE_SCALE_FACTOR_REAL)
-    scaled_r4 = 0  -- 4th rotation component is 0
-    
-    -- Always-on request pose summary
-    WRITE g_log_file(log_prefix, 'pose: X=', current_pose.X::7::3, ' Y=', current_pose.Y::7::3, ' Z=', current_pose.Z::7::3, ' W=', current_pose.W::7::3, ' P=', current_pose.P::7::3, ' R=', current_pose.R::7::3, CR)
+    b4 = ORD(buf, idx + 3)
+    IF b4 > 127 THEN
+      b4 = b4 - 256
+    ENDIF
+    RETURN(ORD(buf, idx) + ORD(buf, idx + 1) * 256 + ORD(buf, idx + 2) * 65536 + b4 * 16777216)
+  END unpack_int32
 
-    -- Write X as little-endian 4 bytes (two's complement safe)
-    IF scaled_x >= 0 THEN
-      b1_i = (scaled_x MOD 256)
-      b2_i = ((scaled_x DIV 256) MOD 256)
-      b3_i = ((scaled_x DIV 65536) MOD 256)
-      b4_i = ((scaled_x DIV 16777216) MOD 256)
-    ELSE
-      npos = -scaled_x - 1
-      t1 = (npos MOD 256)
-      t2 = ((npos DIV 256) MOD 256)
-      t3 = ((npos DIV 65536) MOD 256)
-      t4 = ((npos DIV 16777216) MOD 256)
-      b1_i = 255 - t1
-      b2_i = 255 - t2
-      b3_i = 255 - t3
-      b4_i = 255 - t4
-    ENDIF
-    s_int_byte1 = CHR(b1_i)
-    s_int_byte2 = CHR(b2_i)
-    s_int_byte3 = CHR(b3_i)
-    s_int_byte4 = CHR(b4_i)
-    packed_int_str = s_int_byte1 + s_int_byte2 + s_int_byte3 + s_int_byte4
-    IF g_debug_bytes_enabled THEN
-      WRITE g_log_file(log_prefix, 'DEBUG [BYTES OUT] PX: ', b1_i, ' ', b2_i, ' ', b3_i, ' ', b4_i, CR)
-    ENDIF
-    WRITE g_file_var(packed_int_str::KAREL_INT_SIZE)
-    local_status = IO_STATUS(g_file_var)
-    IF local_status <> SUCCESS_STATUS THEN
-      WRITE TPDISPLAY(log_prefix, '[ERR_SND_PX] St:', local_status, CR)
-      WRITE g_log_file(log_prefix, '[ERR_SND_PX] St:', local_status, CR)
-      RETURN(local_status)
-    ENDIF
-    
-    -- Write Y as little-endian 4 bytes (two's complement safe)
-    IF scaled_y >= 0 THEN
-      b1_i = (scaled_y MOD 256)
-      b2_i = ((scaled_y DIV 256) MOD 256)
-      b3_i = ((scaled_y DIV 65536) MOD 256)
-      b4_i = ((scaled_y DIV 16777216) MOD 256)
-    ELSE
-      npos = -scaled_y - 1
-      t1 = (npos MOD 256)
-      t2 = ((npos DIV 256) MOD 256)
-      t3 = ((npos DIV 65536) MOD 256)
-      t4 = ((npos DIV 16777216) MOD 256)
-      b1_i = 255 - t1
-      b2_i = 255 - t2
-      b3_i = 255 - t3
-      b4_i = 255 - t4
-    ENDIF
-    s_int_byte1 = CHR(b1_i)
-    s_int_byte2 = CHR(b2_i)
-    s_int_byte3 = CHR(b3_i)
-    s_int_byte4 = CHR(b4_i)
-    packed_int_str = s_int_byte1 + s_int_byte2 + s_int_byte3 + s_int_byte4
-    IF g_debug_bytes_enabled THEN
-      WRITE g_log_file(log_prefix, 'DEBUG [BYTES OUT] PY: ', b1_i, ' ', b2_i, ' ', b3_i, ' ', b4_i, CR)
-    ENDIF
-    WRITE g_file_var(packed_int_str::KAREL_INT_SIZE)
-    local_status = IO_STATUS(g_file_var)
-    IF local_status <> SUCCESS_STATUS THEN
-      WRITE TPDISPLAY(log_prefix, '[ERR_SND_PY] St:', local_status, CR)
-      WRITE g_log_file(log_prefix, '[ERR_SND_PY] St:', local_status, CR)
-      RETURN(local_status)
-    ENDIF
-    
-    -- Write Z as little-endian 4 bytes (two's complement safe)
-    IF scaled_z >= 0 THEN
-      b1_i = (scaled_z MOD 256)
-      b2_i = ((scaled_z DIV 256) MOD 256)
-      b3_i = ((scaled_z DIV 65536) MOD 256)
-      b4_i = ((scaled_z DIV 16777216) MOD 256)
-    ELSE
-      npos = -scaled_z - 1
-      t1 = (npos MOD 256)
-      t2 = ((npos DIV 256) MOD 256)
-      t3 = ((npos DIV 65536) MOD 256)
-      t4 = ((npos DIV 16777216) MOD 256)
-      b1_i = 255 - t1
-      b2_i = 255 - t2
-      b3_i = 255 - t3
-      b4_i = 255 - t4
-    ENDIF
-    s_int_byte1 = CHR(b1_i)
-    s_int_byte2 = CHR(b2_i)
-    s_int_byte3 = CHR(b3_i)
-    s_int_byte4 = CHR(b4_i)
-    packed_int_str = s_int_byte1 + s_int_byte2 + s_int_byte3 + s_int_byte4
-    IF g_debug_bytes_enabled THEN
-      WRITE g_log_file(log_prefix, 'DEBUG [BYTES OUT] PZ: ', b1_i, ' ', b2_i, ' ', b3_i, ' ', b4_i, CR)
-    ENDIF
-    WRITE g_file_var(packed_int_str::KAREL_INT_SIZE)
-    local_status = IO_STATUS(g_file_var)
-    IF local_status <> SUCCESS_STATUS THEN
-      WRITE TPDISPLAY(log_prefix, '[ERR_SND_PZ] St:', local_status, CR)
-      WRITE g_log_file(log_prefix, '[ERR_SND_PZ] St:', local_status, CR)
-      RETURN(local_status)
-    ENDIF
-    
-    -- Write R as rot_1 (Euler ZYX backward)
-    IF scaled_r >= 0 THEN
-      b1_i = (scaled_r MOD 256)
-      b2_i = ((scaled_r DIV 256) MOD 256)
-      b3_i = ((scaled_r DIV 65536) MOD 256)
-      b4_i = ((scaled_r DIV 16777216) MOD 256)
-    ELSE
-      npos = -scaled_r - 1
-      t1 = (npos MOD 256)
-      t2 = ((npos DIV 256) MOD 256)
-      t3 = ((npos DIV 65536) MOD 256)
-      t4 = ((npos DIV 16777216) MOD 256)
-      b1_i = 255 - t1
-      b2_i = 255 - t2
-      b3_i = 255 - t3
-      b4_i = 255 - t4
-    ENDIF
-    s_int_byte1 = CHR(b1_i)
-    s_int_byte2 = CHR(b2_i)
-    s_int_byte3 = CHR(b3_i)
-    s_int_byte4 = CHR(b4_i)
-    packed_int_str = s_int_byte1 + s_int_byte2 + s_int_byte3 + s_int_byte4
-    IF g_debug_bytes_enabled THEN
-      WRITE g_log_file(log_prefix, 'DEBUG [BYTES OUT] PR (rot1): ', b1_i, ' ', b2_i, ' ', b3_i, ' ', b4_i, CR)
-    ENDIF
-    WRITE g_file_var(packed_int_str::KAREL_INT_SIZE)
-    local_status = IO_STATUS(g_file_var)
-    IF local_status <> SUCCESS_STATUS THEN
-      WRITE TPDISPLAY(log_prefix, '[ERR_SND_PR_rot1] St:', local_status, CR)
-      WRITE g_log_file(log_prefix, '[ERR_SND_PR_rot1] St:', local_status, CR)
-      RETURN(local_status)
-    ENDIF
-    
-    -- Write P as rot_2 (Euler ZYX backward)
-    IF scaled_p >= 0 THEN
-      b1_i = (scaled_p MOD 256)
-      b2_i = ((scaled_p DIV 256) MOD 256)
-      b3_i = ((scaled_p DIV 65536) MOD 256)
-      b4_i = ((scaled_p DIV 16777216) MOD 256)
-    ELSE
-      npos = -scaled_p - 1
-      t1 = (npos MOD 256)
-      t2 = ((npos DIV 256) MOD 256)
-      t3 = ((npos DIV 65536) MOD 256)
-      t4 = ((npos DIV 16777216) MOD 256)
-      b1_i = 255 - t1
-      b2_i = 255 - t2
-      b3_i = 255 - t3
-      b4_i = 255 - t4
-    ENDIF
-    s_int_byte1 = CHR(b1_i)
-    s_int_byte2 = CHR(b2_i)
-    s_int_byte3 = CHR(b3_i)
-    s_int_byte4 = CHR(b4_i)
-    packed_int_str = s_int_byte1 + s_int_byte2 + s_int_byte3 + s_int_byte4
-    IF g_debug_bytes_enabled THEN
-      WRITE g_log_file(log_prefix, 'DEBUG [BYTES OUT] PP (rot2): ', b1_i, ' ', b2_i, ' ', b3_i, ' ', b4_i, CR)
-    ENDIF
-    WRITE g_file_var(packed_int_str::KAREL_INT_SIZE)
-    local_status = IO_STATUS(g_file_var)
-    IF local_status <> SUCCESS_STATUS THEN
-      WRITE TPDISPLAY(log_prefix, '[ERR_SND_PP_rot2] St:', local_status, CR)
-      WRITE g_log_file(log_prefix, '[ERR_SND_PP_rot2] St:', local_status, CR)
-      RETURN(local_status)
-    ENDIF
-    
-    -- Write W as rot_3 (Euler ZYX backward)
-    IF scaled_w >= 0 THEN
-      b1_i = (scaled_w MOD 256)
-      b2_i = ((scaled_w DIV 256) MOD 256)
-      b3_i = ((scaled_w DIV 65536) MOD 256)
-      b4_i = ((scaled_w DIV 16777216) MOD 256)
-    ELSE
-      npos = -scaled_w - 1
-      t1 = (npos MOD 256)
-      t2 = ((npos DIV 256) MOD 256)
-      t3 = ((npos DIV 65536) MOD 256)
-      t4 = ((npos DIV 16777216) MOD 256)
-      b1_i = 255 - t1
-      b2_i = 255 - t2
-      b3_i = 255 - t3
-      b4_i = 255 - t4
-    ENDIF
-    s_int_byte1 = CHR(b1_i)
-    s_int_byte2 = CHR(b2_i)
-    s_int_byte3 = CHR(b3_i)
-    s_int_byte4 = CHR(b4_i)
-    packed_int_str = s_int_byte1 + s_int_byte2 + s_int_byte3 + s_int_byte4
-    IF g_debug_bytes_enabled THEN
-      WRITE g_log_file(log_prefix, 'DEBUG [BYTES OUT] PW (rot3): ', b1_i, ' ', b2_i, ' ', b3_i, ' ', b4_i, CR)
-    ENDIF
-    WRITE g_file_var(packed_int_str::KAREL_INT_SIZE)
-    local_status = IO_STATUS(g_file_var)
-    IF local_status <> SUCCESS_STATUS THEN
-      WRITE TPDISPLAY(log_prefix, '[ERR_SND_PW_rot3] St:', local_status, CR)
-      WRITE g_log_file(log_prefix, '[ERR_SND_PW_rot3] St:', local_status, CR)
-      RETURN(local_status)
-    ENDIF
-    
-    
-    -- Write R4 as little-endian 4 bytes (two's complement safe)
-    IF scaled_r4 >= 0 THEN
-      b1_i = (scaled_r4 MOD 256)
-      b2_i = ((scaled_r4 DIV 256) MOD 256)
-      b3_i = ((scaled_r4 DIV 65536) MOD 256)
-      b4_i = ((scaled_r4 DIV 16777216) MOD 256)
-    ELSE
-      npos = -scaled_r4 - 1
-      t1 = (npos MOD 256)
-      t2 = ((npos DIV 256) MOD 256)
-      t3 = ((npos DIV 65536) MOD 256)
-      t4 = ((npos DIV 16777216) MOD 256)
-      b1_i = 255 - t1
-      b2_i = 255 - t2
-      b3_i = 255 - t3
-      b4_i = 255 - t4
-    ENDIF
-    s_int_byte1 = CHR(b1_i)
-    s_int_byte2 = CHR(b2_i)
-    s_int_byte3 = CHR(b3_i)
-    s_int_byte4 = CHR(b4_i)
-    packed_int_str = s_int_byte1 + s_int_byte2 + s_int_byte3 + s_int_byte4
-    IF g_debug_bytes_enabled THEN
-      WRITE g_log_file(log_prefix, 'DEBUG [BYTES OUT] PR4: ', b1_i, ' ', b2_i, ' ', b3_i, ' ', b4_i, CR)
-    ENDIF
-    WRITE g_file_var(packed_int_str::KAREL_INT_SIZE) -- 4th rotation component
-    local_status = IO_STATUS(g_file_var)
-    IF local_status <> SUCCESS_STATUS THEN
-      WRITE TPDISPLAY(log_prefix, '[ERR_SND_PR4] St:', local_status, CR)
-      WRITE g_log_file(log_prefix, '[ERR_SND_PR4] St:', local_status, CR)
-      RETURN(local_status)
-    ENDIF
-    
-    RETURN(local_status)
-  END send_pose_data
-
--- Common routine to send data integers
-ROUTINE send_data_integers(data_array : ARRAY[*] OF INTEGER; array_size : INTEGER; log_prefix : STRING) : INTEGER
+-- Client-side result without a server response: R[150] = error_code, R[151..160] = 0
+ROUTINE set_client_result(error_code : INTEGER; log_prefix : STRING)
   VAR
-    i                  : INTEGER
-    req_data_int_val   : INTEGER
-    b1_i               : INTEGER
-    b2_i               : INTEGER
-    b3_i               : INTEGER
-    b4_i               : INTEGER
-    npos, t1, t2, t3, t4 : INTEGER
-    s_int_byte1        : STRING[1]
-    s_int_byte2        : STRING[1]
-    s_int_byte3        : STRING[1]
-    s_int_byte4        : STRING[1]
-    req_packed_int_str : STRING[KAREL_INT_SIZE]
-    local_status       : INTEGER
+    i : INTEGER
+    reg_status : INTEGER
   BEGIN
-    local_status = SUCCESS_STATUS
-    
-    FOR i = 1 TO array_size DO
-      req_data_int_val = data_array[i]
-      -- Write data int as little-endian 4 bytes (two's complement safe)
-      IF req_data_int_val >= 0 THEN
-        b1_i = (req_data_int_val MOD 256)
-        b2_i = ((req_data_int_val DIV 256) MOD 256)
-        b3_i = ((req_data_int_val DIV 65536) MOD 256)
-        b4_i = ((req_data_int_val DIV 16777216) MOD 256)
-      ELSE
-        npos = -req_data_int_val - 1
-        t1 = (npos MOD 256)
-        t2 = ((npos DIV 256) MOD 256)
-        t3 = ((npos DIV 65536) MOD 256)
-        t4 = ((npos DIV 16777216) MOD 256)
-        b1_i = 255 - t1
-        b2_i = 255 - t2
-        b3_i = 255 - t3
-        b4_i = 255 - t4
-      ENDIF
-      s_int_byte1 = CHR(b1_i)
-      s_int_byte2 = CHR(b2_i)
-      s_int_byte3 = CHR(b3_i)
-      s_int_byte4 = CHR(b4_i)
-      req_packed_int_str = s_int_byte1 + s_int_byte2 + s_int_byte3 + s_int_byte4
-      
-      WRITE g_file_var(req_packed_int_str::KAREL_INT_SIZE)
-      local_status = IO_STATUS(g_file_var)
-      IF local_status <> SUCCESS_STATUS THEN
-        WRITE TPDISPLAY(log_prefix, '[ERR_SND_ADAT] INT[', i, '] St:', local_status, CR)
-        WRITE g_log_file(log_prefix, '[ERR_SND_ADAT] INT[', i, '] St:', local_status, CR)
-        RETURN(local_status)
-      ENDIF
+    SET_INT_REG(REG_GRI_ERROR, error_code, reg_status)
+    FOR i = 1 TO RESP_NUM_DATA_INTS_RECV DO
+      SET_INT_REG(REG_DATA_1 + i - 1, 0, reg_status)
     ENDFOR
-    
-    RETURN(local_status)
-  END send_data_integers
+    WRITE TPDISPLAY(log_prefix, 'ERROR ', error_code, ' - ', get_error_message(error_code), CR)
+    WRITE g_log_file(log_prefix, 'ERROR ', error_code, ' - ', get_error_message(error_code), CR)
+  END set_client_result
 
--- Common routine to read and validate response header
--- (removed legacy read_response_header; superseded by read_response_header_with_error_code)
+-- No valid response: the byte stream is out of step, so the background program stops
+ROUTINE comm_failure(io_stat : INTEGER; log_prefix : STRING)
+  BEGIN
+    WRITE g_log_file(log_prefix, 'communication failed, IO status ', io_stat, CR)
+    g_comm_failed = TRUE
+    set_client_result(GRI_ERR_COMMUNICATION, log_prefix)
+  END comm_failure
 
--- Common routine to read response data integers  
-ROUTINE read_response_data_integers(data_array : ARRAY[*] OF INTEGER; array_size : INTEGER; log_prefix : STRING) : INTEGER
+-- Dynamic args for a job trigger: reads data_1..data_4 from R[161]..R[164] and resets them
+-- to 0, so a later trigger never sends stale values. Integer registers are sent as they are
+-- (map keys, ints), real registers as float scaled by 10^6 (R[161]=0.03 sends 30000).
+ROUTINE take_dynamic_args(data_array : ARRAY[*] OF INTEGER; log_prefix : STRING)
   VAR
+    i          : INTEGER
+    real_flag  : BOOLEAN
+    int_val    : INTEGER
+    real_val   : REAL
+    reg_status : INTEGER
+  BEGIN
+    FOR i = 1 TO NUM_DATA_INTS_TO_SEND DO
+      int_val = 0
+      GET_REG(REG_SEND_DATA_1 + i - 1, real_flag, int_val, real_val, reg_status)
+      IF reg_status <> SUCCESS_STATUS THEN
+        int_val = 0
+      ELSE
+        IF real_flag THEN
+          int_val = ROUND(real_val * POSE_SCALE_FACTOR_REAL)
+        ENDIF
+      ENDIF
+      data_array[i] = int_val
+      SET_INT_REG(REG_SEND_DATA_1 + i - 1, 0, reg_status)
+    ENDFOR
+    WRITE g_log_file(log_prefix, 'dynamic args: ', data_array[1], ' ', data_array[2], ' ', data_array[3], ' ', data_array[4], CR)
+  END take_dynamic_args
+
+-- One GRI request/response. Sends the current pose (world -> flange) and data_1..data_4.
+-- Every server response is mapped: R[150] = error_code, R[151..160] = data_1..data_10 (also on
+-- errors: data_1 carries the node return code, data_2 the job status). For the pose actions
+-- (TRIGGER_JOB_SYNC, GET_NEXT_POSE, GET_RELATED_POSE) the pose goes to PR[53] on success and on
+-- warning 5 (MISSING_ADDITIONAL_DATA); otherwise PR[53] keeps its value.
+ROUTINE gri_request(action : INTEGER; job_id : INTEGER; data_array : ARRAY[*] OF INTEGER; log_prefix : STRING)
+  VAR
+    request      : STRING[REQ_MSG_TOTAL_LEN]
+    response     : STRING[RESP_MSG_TOTAL_LEN]
+    pose         : XYZWPR
+    saved_uframe : XYZWPR
+    saved_utool  : XYZWPR
+    identity     : XYZWPR
+    io_stat      : INTEGER
     i            : INTEGER
-    local_status : INTEGER
-    packed_str   : STRING[KAREL_INT_SIZE]
-    b1           : INTEGER
-    b2           : INTEGER
-    b3           : INTEGER
-    b4           : INTEGER
-    signed_val   : INTEGER
-    dbg_msg      : STRING[120]
+    resp_job_id  : INTEGER
+    server_error : INTEGER
+    header_ok    : BOOLEAN
   BEGIN
-    local_status = SUCCESS_STATUS
-    
-    FOR i = 1 TO array_size DO
-      read g_file_var(packed_str::KAREL_INT_SIZE)
-      local_status = IO_STATUS(g_file_var)
-      IF local_status <> SUCCESS_STATUS THEN
-        WRITE TPDISPLAY(log_prefix, '[ERR_RECV_ADAT] INT[', i, '] St:', local_status, CR)
-        WRITE g_log_file(log_prefix, '[ERR_RECV_ADAT] INT[', i, '] St:', local_status, CR)
-        RETURN(local_status)
-      ENDIF
-      -- Assemble little-endian signed int32
-      b1 = ORD(SUB_STR(packed_str, 1, 1), 1)
-      b2 = ORD(SUB_STR(packed_str, 2, 1), 1)
-      b3 = ORD(SUB_STR(packed_str, 3, 1), 1)
-      b4 = ORD(SUB_STR(packed_str, 4, 1), 1)
-      IF b4 < 128 THEN
-        signed_val = b1 + (b2 * 256) + (b3 * 65536) + (b4 * 16777216)
-      ELSE
-        signed_val = -(((255 - b1) + ((255 - b2) * 256) + ((255 - b3) * 65536) + ((255 - b4) * 16777216)) + 1)
-      ENDIF
-      data_array[i] = signed_val
+    IF (job_id < 0) OR (job_id > 65535) THEN
+      WRITE g_log_file(log_prefix, 'job id ', job_id, ' out of range 0-65535', CR)
+      set_client_result(GRI_ERR_INVALID_REQUEST_ERROR, log_prefix)
+      RETURN
+    ENDIF
 
-      IF g_debug_bytes_enabled THEN
-        WRITE g_log_file(log_prefix, 'DEBUG [BYTES] data int: idx=', i, ' ', b1, ' ', b2, ' ', b3, ' ', b4, CR)
-        WRITE g_log_file(log_prefix, 'DEBUG data int: idx=', i, ' value=', data_array[i], CR)
-      ENDIF
+    -- Current pose world -> flange, independent of the frames the TP program selected
+    saved_uframe = $UFRAME
+    saved_utool = $UTOOL
+    identity.X = 0
+    identity.Y = 0
+    identity.Z = 0
+    identity.W = 0
+    identity.P = 0
+    identity.R = 0
+    $UFRAME = identity
+    $UTOOL = identity
+    pose = CURPOS(0, 0)
+    $UFRAME = saved_uframe
+    $UTOOL = saved_utool
+
+    request = CHR(MAGIC_B1) + CHR(MAGIC_B2) + CHR(MAGIC_B3) + CHR(MAGIC_B4) + CHR(PROTO_VER) + CHR(REQ_MSG_TOTAL_LEN) + CHR(POSE_FMT_EULER_ZYX_B_DEG) + CHR(action)
+    request = request + CHR(job_id MOD 256) + CHR(job_id DIV 256)
+    request = request + pack_int32(ROUND(pose.X * POSE_SCALE_FACTOR_REAL)) + pack_int32(ROUND(pose.Y * POSE_SCALE_FACTOR_REAL)) + pack_int32(ROUND(pose.Z * POSE_SCALE_FACTOR_REAL))
+    request = request + pack_int32(ROUND(pose.W * POSE_SCALE_FACTOR_REAL)) + pack_int32(ROUND(pose.P * POSE_SCALE_FACTOR_REAL)) + pack_int32(ROUND(pose.R * POSE_SCALE_FACTOR_REAL)) + pack_int32(0)
+    FOR i = 1 TO NUM_DATA_INTS_TO_SEND DO
+      request = request + pack_int32(data_array[i])
     ENDFOR
-    
-    RETURN(local_status)
-  END read_response_data_integers
 
--- (removed read_response_pose_7_reals; inlined into read_response_pose_to_xyzwpr)
-
--- Common routine to read response header and return server error code
--- Returns: server error code; on communication failure returns ERR_COMM_FAILED
-ROUTINE read_response_header_with_error_code(expected_action : INTEGER; expected_job_id : INTEGER; log_prefix : STRING) : INTEGER
-  VAR
-    response_hdr_str    : STRING[RESP_HEADER_TOTAL_LEN]
-    resp_hdr_magic_b1   : INTEGER
-    resp_hdr_magic_b2   : INTEGER
-    resp_hdr_magic_b3   : INTEGER
-    resp_hdr_magic_b4   : INTEGER
-    resp_hdr_proto_ver  : INTEGER
-    resp_hdr_msg_len    : INTEGER
-    resp_hdr_pose_fmt   : INTEGER
-    resp_hdr_action     : INTEGER
-    resp_hdr_job_id     : INTEGER
-    server_error_code   : INTEGER
-    
-    b_resp_hdr_valid    : BOOLEAN
-    b_resp_magic_ok     : BOOLEAN
-    b_resp_proto_ok     : BOOLEAN
-    b_resp_len_ok       : BOOLEAN
-    b_resp_action_ok    : BOOLEAN
-    b_resp_job_id_ok    : BOOLEAN
-    i_hdr_byte          : INTEGER
-    dbg_hdr_msg         : STRING[200]
-    
-    local_status        : INTEGER
-  BEGIN
-    local_status = SUCCESS_STATUS
-    server_error_code = GRI_ERR_UNKNOWN_ERROR
-    
-    -- Read response header (8-byte header + 4 bytes: job_id uint16 + error_code int16)
-    read g_file_var(response_hdr_str::RESP_HEADER_TOTAL_LEN)
-    local_status = IO_STATUS(g_file_var)
-    IF local_status <> SUCCESS_STATUS THEN
-      WRITE TPDISPLAY(log_prefix, '[ERR_RECV_HDR] Status: ', local_status, CR)
-      WRITE g_log_file(log_prefix, '[ERR_RECV_HDR] Status: ', local_status, CR)
-      RETURN(ERR_COMM_FAILED)
-    ENDIF
-    -- Validate header read length
-    IF STR_LEN(response_hdr_str) <> RESP_HEADER_TOTAL_LEN THEN
-      WRITE TPDISPLAY(log_prefix, '[ERR_RECV_HDR_LEN] Len:', STR_LEN(response_hdr_str), ' Exp:', RESP_HEADER_TOTAL_LEN, CR)
-      WRITE g_log_file(log_prefix, '[ERR_RECV_HDR_LEN] Len:', STR_LEN(response_hdr_str), ' Exp:', RESP_HEADER_TOTAL_LEN, CR)
-      RETURN(ERR_COMM_FAILED)
-    ENDIF
-    
-    -- RECEIVING block and header bytes (debug)
-    WRITE g_log_file(log_prefix, 'RECEIVING', CR)
+    WRITE g_log_file(log_prefix, 'SENDING action=', action, ' job_id=', job_id, ' data=', data_array[1], ' ', data_array[2], ' ', data_array[3], ' ', data_array[4], CR)
+    WRITE g_log_file(log_prefix, 'pose: X=', pose.X::7::3, ' Y=', pose.Y::7::3, ' Z=', pose.Z::7::3, ' W=', pose.W::7::3, ' P=', pose.P::7::3, ' R=', pose.R::7::3, CR)
     IF g_debug_bytes_enabled THEN
-      WRITE g_log_file(log_prefix, 'DEBUG [BYTES] header:')
-      FOR i_hdr_byte = 1 TO RESP_HEADER_TOTAL_LEN DO
-        WRITE g_log_file(' ', ORD(SUB_STR(response_hdr_str, i_hdr_byte, 1), 1))
+      WRITE g_log_file(log_prefix, 'DEBUG [BYTES OUT]')
+      FOR i = 1 TO REQ_MSG_TOTAL_LEN DO
+        WRITE g_log_file(' ', ORD(request, i))
       ENDFOR
       WRITE g_log_file(CR)
     ENDIF
-    
-    -- Parse response header
-    resp_hdr_magic_b1 = ORD(SUB_STR(response_hdr_str, 1, 1), 1)
-    resp_hdr_magic_b2 = ORD(SUB_STR(response_hdr_str, 2, 1), 1)
-    resp_hdr_magic_b3 = ORD(SUB_STR(response_hdr_str, 3, 1), 1)
-    resp_hdr_magic_b4 = ORD(SUB_STR(response_hdr_str, 4, 1), 1)
-    resp_hdr_proto_ver = ORD(SUB_STR(response_hdr_str, 5, 1), 1)
-    resp_hdr_msg_len = ORD(SUB_STR(response_hdr_str, 6, 1), 1)
-    resp_hdr_pose_fmt = ORD(SUB_STR(response_hdr_str, 7, 1), 1)
-    resp_hdr_action = ORD(SUB_STR(response_hdr_str, 8, 1), 1)
-    -- Parse job_id uint16 little-endian (bytes 9..10)
-    resp_hdr_job_id = ORD(SUB_STR(response_hdr_str, 9, 1), 1) + (ORD(SUB_STR(response_hdr_str, 10, 1), 1) * 256)
-    -- Parse 16-bit signed error code (2 bytes, little endian; bytes 11..12)
-    server_error_code = ORD(SUB_STR(response_hdr_str, 11, 1), 1) + (ORD(SUB_STR(response_hdr_str, 12, 1), 1) * 256)
-    -- Convert to signed 16-bit if needed (handle negative values)
-    IF server_error_code > 32767 THEN
-      server_error_code = server_error_code - 65536
+
+    WRITE g_file_var(request::REQ_MSG_TOTAL_LEN)
+    io_stat = IO_STATUS(g_file_var)
+    IF io_stat <> SUCCESS_STATUS THEN
+      comm_failure(io_stat, log_prefix)
+      RETURN
     ENDIF
-    
-    -- Only to file (no TPDISPLAY) to avoid long pendant lines
-    WRITE g_log_file(log_prefix, 'header: proto=', resp_hdr_proto_ver, ' len=', resp_hdr_msg_len, CR)
-    WRITE g_log_file(log_prefix, 'header: pose_fmt=', resp_hdr_pose_fmt, ' action=', resp_hdr_action, ' job_id=', resp_hdr_job_id, ' error_code=', server_error_code, CR)
-    
-    -- Validate response header (but allow non-zero error codes)
-    b_resp_magic_ok = (resp_hdr_magic_b1 = RESP_MAGIC_B1) AND (resp_hdr_magic_b2 = RESP_MAGIC_B2) AND (resp_hdr_magic_b3 = RESP_MAGIC_B3) AND (resp_hdr_magic_b4 = RESP_MAGIC_B4)
-    b_resp_proto_ok = (resp_hdr_proto_ver = RESP_PROTO_VER)
-    b_resp_len_ok = (resp_hdr_msg_len = RESP_MSG_TOTAL_LEN)
-    b_resp_action_ok = (resp_hdr_action = expected_action)
-    -- Only validate job_id if there's no server error (error responses may have different job_id)
-    IF server_error_code = GRI_ERR_NO_ERROR THEN
-      b_resp_job_id_ok = (resp_hdr_job_id = expected_job_id)
-    ELSE
-      b_resp_job_id_ok = TRUE
+
+    READ g_file_var(response::RESP_MSG_TOTAL_LEN)
+    io_stat = IO_STATUS(g_file_var)
+    IF io_stat <> SUCCESS_STATUS THEN
+      comm_failure(io_stat, log_prefix)
+      RETURN
     ENDIF
-    
-    b_resp_hdr_valid = b_resp_magic_ok AND b_resp_proto_ok AND b_resp_len_ok AND b_resp_action_ok AND b_resp_job_id_ok
-    IF NOT b_resp_hdr_valid THEN
-      WRITE TPDISPLAY(log_prefix, '[ERR_HDR_INVALID] M:', b_resp_magic_ok, ' V:', b_resp_proto_ok, ' L:', b_resp_len_ok, ' A:', b_resp_action_ok, ' J:', b_resp_job_id_ok, CR)
-      WRITE g_log_file(log_prefix, '[ERR_HDR_INVALID] M:', b_resp_magic_ok, ' V:', b_resp_proto_ok, ' L:', b_resp_len_ok, ' A:', b_resp_action_ok, ' J:', b_resp_job_id_ok, CR)
-      RETURN(ERR_COMM_FAILED)
+    IF STR_LEN(response) <> RESP_MSG_TOTAL_LEN THEN
+      WRITE g_log_file(log_prefix, 'response length ', STR_LEN(response), ', expected ', RESP_MSG_TOTAL_LEN, CR)
+      comm_failure(io_stat, log_prefix)
+      RETURN
     ENDIF
-    
-    RETURN(server_error_code)
-  END read_response_header_with_error_code
+    IF g_debug_bytes_enabled THEN
+      WRITE g_log_file(log_prefix, 'DEBUG [BYTES IN]')
+      FOR i = 1 TO RESP_MSG_TOTAL_LEN DO
+        WRITE g_log_file(' ', ORD(response, i))
+      ENDFOR
+      WRITE g_log_file(CR)
+    ENDIF
 
+    -- Header: job_id uint16 at bytes 9..10, error_code int16 at bytes 11..12
+    resp_job_id = ORD(response, 9) + ORD(response, 10) * 256
+    server_error = ORD(response, 11) + ORD(response, 12) * 256
+    IF server_error > 32767 THEN
+      server_error = server_error - 65536
+    ENDIF
+    WRITE g_log_file(log_prefix, 'RECEIVING proto=', ORD(response, 5), ' len=', ORD(response, 6), ' pose_fmt=', ORD(response, 7), ' action=', ORD(response, 8), ' job_id=', resp_job_id, ' error_code=', server_error, CR)
+    header_ok = (ORD(response, 1) = MAGIC_B1) AND (ORD(response, 2) = MAGIC_B2) AND (ORD(response, 3) = MAGIC_B3) AND (ORD(response, 4) = MAGIC_B4)
+    header_ok = header_ok AND (ORD(response, 5) = PROTO_VER) AND (ORD(response, 6) = RESP_MSG_TOTAL_LEN) AND (ORD(response, 8) = action)
+    -- error responses may carry a different job_id
+    IF server_error = GRI_ERR_NO_ERROR THEN
+      header_ok = header_ok AND (resp_job_id = job_id)
+    ENDIF
+    IF NOT header_ok THEN
+      WRITE g_log_file(log_prefix, 'invalid response header', CR)
+      comm_failure(io_stat, log_prefix)
+      RETURN
+    ENDIF
 
--- ENDCONST -- Not strictly needed if it's the end of file and only consts, but good practice. 
-
--- Additional helper routines for eliminating code duplication
-
--- Helper routine to consume entire response payload for error cases
-ROUTINE consume_response_payload(log_prefix : STRING) : INTEGER
-  VAR
-    i : INTEGER
-    local_status : INTEGER
-    dummy_int : INTEGER
-    dummy_byte : STRING[1]
-  BEGIN
-    local_status = SUCCESS_STATUS
-    
-    -- Consume pose int32s
-    FOR i = 1 TO RESP_NUM_POSE_INTS_RECV DO
-      read g_file_var(dummy_int::KAREL_INT_SIZE)
-      local_status = IO_STATUS(g_file_var)
-      IF local_status <> SUCCESS_STATUS THEN
-        WRITE TPDISPLAY(log_prefix, '[ERR_CONSUME_POSE] Int[', i, '] St:', local_status, CR)
-        WRITE g_log_file(log_prefix, '[ERR_CONSUME_POSE] Int[', i, '] St:', local_status, CR)
-        RETURN(local_status)
-      ENDIF
-    ENDFOR
-    
-    -- Consume data integers
+    SET_INT_REG(REG_GRI_ERROR, server_error, io_stat)
     FOR i = 1 TO RESP_NUM_DATA_INTS_RECV DO
-      read g_file_var(dummy_int::KAREL_INT_SIZE)
-      local_status = IO_STATUS(g_file_var)
-      IF local_status <> SUCCESS_STATUS THEN
-        WRITE TPDISPLAY(log_prefix, '[ERR_CONSUME_DATA] Int[', i, '] St:', local_status, CR)
-        WRITE g_log_file(log_prefix, '[ERR_CONSUME_DATA] Int[', i, '] St:', local_status, CR)
-        RETURN(local_status)
-      ENDIF
+      SET_INT_REG(REG_DATA_1 + i - 1, unpack_int32(response, RESP_DATA_OFFSET + 4 * (i - 1)), io_stat)
     ENDFOR
-    
-    -- Consume padding if any
-    IF RESP_PADDING_LEN > 0 THEN
-      FOR i = 1 TO RESP_PADDING_LEN DO
-        read g_file_var(dummy_byte::1)
-        local_status = IO_STATUS(g_file_var)
-        IF local_status <> SUCCESS_STATUS THEN
-          WRITE TPDISPLAY(log_prefix, '[ERR_CONSUME_PAD] Byte[', i, '] St:', local_status, CR)
-          WRITE g_log_file(log_prefix, '[ERR_CONSUME_PAD] Byte[', i, '] St:', local_status, CR)
-          RETURN(local_status)
-        ENDIF
-      ENDFOR
+    WRITE g_log_file(log_prefix, 'data: ', unpack_int32(response, RESP_DATA_OFFSET), ' ', unpack_int32(response, RESP_DATA_OFFSET + 4), ' ', unpack_int32(response, RESP_DATA_OFFSET + 8), ' ...', CR)
+
+    IF (server_error <> GRI_ERR_NO_ERROR) AND (server_error <> GRI_ERR_MISSING_ADDITIONAL_DATA) THEN
+      WRITE TPDISPLAY(log_prefix, 'ERROR ', server_error, ' - ', get_error_message(server_error), CR)
+      WRITE g_log_file(log_prefix, 'ERROR ', server_error, ' - ', get_error_message(server_error), CR)
+      RETURN
     ENDIF
-    
-    RETURN(local_status)
-  END consume_response_payload
 
--- Helper routine to read pose from response and convert to XYZWPR format
-ROUTINE read_response_pose_to_xyzwpr(pose_result : XYZWPR; log_prefix : STRING) : INTEGER
-  VAR
-    i            : INTEGER
-    local_status : INTEGER
-    scaled_int   : INTEGER
-    packed_str   : STRING[KAREL_INT_SIZE]
-    b1           : INTEGER
-    b2           : INTEGER
-    b3           : INTEGER
-    b4           : INTEGER
-    pose_reals   : ARRAY[7] OF REAL
-  BEGIN
-    local_status = SUCCESS_STATUS
-    
-    FOR i = 1 TO 7 DO
-      read g_file_var(packed_str::KAREL_INT_SIZE)
-      local_status = IO_STATUS(g_file_var)
-      IF local_status <> SUCCESS_STATUS THEN
-        WRITE TPDISPLAY(log_prefix, '[ERR_RECV_POSE] Int[', i, '] St:', local_status, CR)
-        WRITE g_log_file(log_prefix, '[ERR_RECV_POSE] Int[', i, '] St:', local_status, CR)
-        RETURN(local_status)
-      ENDIF
-      -- Assemble little-endian signed int32
-      b1 = ORD(SUB_STR(packed_str, 1, 1), 1)
-      b2 = ORD(SUB_STR(packed_str, 2, 1), 1)
-      b3 = ORD(SUB_STR(packed_str, 3, 1), 1)
-      b4 = ORD(SUB_STR(packed_str, 4, 1), 1)
-      IF b4 < 128 THEN
-        scaled_int = b1 + (b2 * 256) + (b3 * 65536) + (b4 * 16777216)
-      ELSE
-        scaled_int = -(((255 - b1) + ((255 - b2) * 256) + ((255 - b3) * 65536) + ((255 - b4) * 16777216)) + 1)
-      ENDIF
-      IF g_debug_bytes_enabled THEN
-        WRITE g_log_file(log_prefix, 'DEBUG [BYTES] pose int: idx=', i, ' ', b1, ' ', b2, ' ', b3, ' ', b4, CR)
-        WRITE g_log_file(log_prefix, 'DEBUG pose int: idx=', i, ' raw=', scaled_int, ' real=', (scaled_int / POSE_SCALE_FACTOR_REAL), CR)
-      ENDIF
-      pose_reals[i] = scaled_int / POSE_SCALE_FACTOR_REAL
-    ENDFOR
-    
-    -- Convert reals to XYZWPR format for EULER_ZYX_B_DEG
-    pose_result.X = pose_reals[1]
-    pose_result.Y = pose_reals[2]
-    pose_result.Z = pose_reals[3]
-    pose_result.W = pose_reals[4]
-    pose_result.P = pose_reals[5]
-    pose_result.R = pose_reals[6]
-    -- Keep existing config_data; do not modify here
-    
-    -- Log received pose
-    WRITE TPDISPLAY(log_prefix, 'Received Pose:', CR)
-    WRITE g_log_file(log_prefix, 'Received Pose:', CR)
-    WRITE TPDISPLAY('X=', pose_result.X::7::3, ', Y=', pose_result.Y::7::3, ', Z=', pose_result.Z::7::3, CR)
-    WRITE g_log_file('X=', pose_result.X::7::3, ', Y=', pose_result.Y::7::3, ', Z=', pose_result.Z::7::3, CR)
-    WRITE TPDISPLAY('W=', pose_result.W::7::3, ', P=', pose_result.P::7::3, ', R=', pose_result.R::7::3, CR)
-    WRITE g_log_file('W=', pose_result.W::7::3, ', P=', pose_result.P::7::3, ', R=', pose_result.R::7::3, CR)
-    
-    RETURN(local_status)
-  END read_response_pose_to_xyzwpr
-
--- Helper routine for standard request sending (zero pose + zero data)
-ROUTINE send_request_with_auto_pose(action : INTEGER; job_id : INTEGER; log_prefix : STRING) : INTEGER
-  VAR
-    zero_data : ARRAY[NUM_DATA_INTS_TO_SEND] OF INTEGER
-    local_status : INTEGER
-    i : INTEGER
-  BEGIN
-    -- Initialize data ints to zero
-    FOR i = 1 TO NUM_DATA_INTS_TO_SEND DO
-      zero_data[i] = 0
-    ENDFOR
-    
-    -- Send request using existing helpers
-    local_status = send_request_header(action, job_id, log_prefix)
-    IF local_status <> SUCCESS_STATUS THEN RETURN(local_status); ENDIF
-    
-    local_status = send_pose_data(log_prefix)
-    IF local_status <> SUCCESS_STATUS THEN RETURN(local_status); ENDIF
-    
-    local_status = send_data_integers(zero_data, NUM_DATA_INTS_TO_SEND, log_prefix)
-    IF local_status <> SUCCESS_STATUS THEN RETURN(local_status); ENDIF
-    
-    RETURN(local_status)
-  END send_request_with_auto_pose
-
--- Helper routine to log raw response bytes for debugging
--- (removed log_raw_response_bytes; no longer used)
-
--- Helper routine for full GRI communication with error handling
-ROUTINE gri_communicate_with_pose_result(action : INTEGER; job_id : INTEGER; result_pose : XYZWPR; rem_primary : INTEGER; rem_related : INTEGER; log_prefix : STRING) : INTEGER
-  VAR
-    local_status : INTEGER
-    server_error : INTEGER
-    response_data : ARRAY[RESP_NUM_DATA_INTS_RECV] OF INTEGER
-    i_reg : INTEGER
-    comm_failed : BOOLEAN
-  BEGIN
-    -- Send standard request with auto pose
-    local_status = send_request_with_auto_pose(action, job_id, log_prefix)
-    IF local_status <> SUCCESS_STATUS THEN
-      RETURN(GRI_ERR_INTERNAL_ERROR)
+    IF (action = REQ_ACTION_TRIGGER_JOB_SYNC) OR (action = REQ_ACTION_GET_NEXT_POSE) OR (action = REQ_ACTION_GET_RELATED_POSE) THEN
+      -- rot_1 = W, rot_2 = P, rot_3 = R (format 26); rot_4 unused
+      pose.X = unpack_int32(response, RESP_POSE_OFFSET) / POSE_SCALE_FACTOR_REAL
+      pose.Y = unpack_int32(response, RESP_POSE_OFFSET + 4) / POSE_SCALE_FACTOR_REAL
+      pose.Z = unpack_int32(response, RESP_POSE_OFFSET + 8) / POSE_SCALE_FACTOR_REAL
+      pose.W = unpack_int32(response, RESP_POSE_OFFSET + 12) / POSE_SCALE_FACTOR_REAL
+      pose.P = unpack_int32(response, RESP_POSE_OFFSET + 16) / POSE_SCALE_FACTOR_REAL
+      pose.R = unpack_int32(response, RESP_POSE_OFFSET + 20) / POSE_SCALE_FACTOR_REAL
+      SET_POS_REG(PREG_POSE, pose, io_stat)
+      WRITE TPDISPLAY(log_prefix, 'Received Pose:', CR)
+      WRITE g_log_file(log_prefix, 'Received Pose:', CR)
+      WRITE TPDISPLAY('X=', pose.X::7::3, ', Y=', pose.Y::7::3, ', Z=', pose.Z::7::3, CR)
+      WRITE g_log_file('X=', pose.X::7::3, ', Y=', pose.Y::7::3, ', Z=', pose.Z::7::3, CR)
+      WRITE TPDISPLAY('W=', pose.W::7::3, ', P=', pose.P::7::3, ', R=', pose.R::7::3, CR)
+      WRITE g_log_file('W=', pose.W::7::3, ', P=', pose.P::7::3, ', R=', pose.R::7::3, CR)
     ENDIF
-    
-    -- Read response with custom header validation for error tolerance
-    server_error = read_response_header_with_error_code(action, job_id, log_prefix)
-    IF server_error = ERR_COMM_FAILED THEN
-      -- communication failure, do not touch registers
-      RETURN(GRI_ERR_INTERNAL_ERROR)
-    ENDIF
-    
-    -- Handle different server responses
-    IF server_error = GRI_ERR_NO_ERROR THEN
-      -- Success: Read pose and data
-      local_status = read_response_pose_to_xyzwpr(result_pose, log_prefix)
-      IF local_status <> SUCCESS_STATUS THEN RETURN(GRI_ERR_INTERNAL_ERROR); ENDIF
-      
-      -- Write pose to PR[53]
-      SET_POS_REG(53, result_pose, local_status)
-      
-      -- Read data ints and map to registers R[151]..R[160]
-      local_status = read_response_data_integers(response_data, RESP_NUM_DATA_INTS_RECV, log_prefix)
-      IF local_status <> SUCCESS_STATUS THEN RETURN(GRI_ERR_INTERNAL_ERROR); ENDIF
-      
-      -- Set GRI error code and data registers
-      SET_INT_REG(150, GRI_ERR_NO_ERROR, local_status)
-      FOR i_reg = 1 TO RESP_NUM_DATA_INTS_RECV DO
-        SET_INT_REG(150 + i_reg, response_data[i_reg], local_status)
-      ENDFOR
-      
-      WRITE TPDISPLAY(log_prefix, 'Success', CR)
-      WRITE g_log_file(log_prefix, 'Success', CR)
-      
+
+    IF server_error = GRI_ERR_MISSING_ADDITIONAL_DATA THEN
+      WRITE TPDISPLAY(log_prefix, 'Warning 5 - MISSING_ADDITIONAL_DATA (pose valid)', CR)
+      WRITE g_log_file(log_prefix, 'Warning 5 - MISSING_ADDITIONAL_DATA (pose valid)', CR)
     ELSE
-      -- Error: Consume payload and set registers accordingly
-      WRITE TPDISPLAY(log_prefix, 'Server Error: ', server_error, ' - ', get_error_message(server_error), CR)
-      WRITE g_log_file(log_prefix, 'Server Error: ', server_error, ' - ', get_error_message(server_error), CR)
-      local_status = consume_response_payload(log_prefix)
-      IF local_status <> SUCCESS_STATUS THEN RETURN(GRI_ERR_INTERNAL_ERROR); ENDIF
-      
-      -- Set GRI error code and clear data registers
-      SET_INT_REG(150, server_error, local_status)
-      FOR i_reg = 1 TO RESP_NUM_DATA_INTS_RECV DO
-        SET_INT_REG(150 + i_reg, 0, local_status)
-      ENDFOR
-    ENDIF
-    
-    RETURN(server_error)
-  END gri_communicate_with_pose_result 
-
--- Unified helper for non-pose responses (status, confirmation, async-as-sync)
--- Behavior:
---  - Sends header + pose + 4 data ints (d1..d4)
---  - Reads header; separates comm failure from server_error
---  - Always drains 7 pose ints and 10 data ints to keep alignment
---  - Maps R[150] = server_error; R[151..160] = data on success else 0
---  - If map_status is TRUE and success, returns response_data[2] (job status). Otherwise returns server_error.
-ROUTINE gri_communicate_no_pose(action : INTEGER; job_id : INTEGER; log_prefix : STRING; map_status : BOOLEAN; d1 : INTEGER; d2 : INTEGER; d3 : INTEGER; d4 : INTEGER) : INTEGER
-  VAR
-    local_status   : INTEGER
-    server_error   : INTEGER
-    comm_failed    : BOOLEAN
-    pose_dummy     : XYZWPR
-    dummy_int      : INTEGER
-    response_data  : ARRAY[RESP_NUM_DATA_INTS_RECV] OF INTEGER
-    i_reg          : INTEGER
-    job_status_val : INTEGER
-    data_to_send   : ARRAY[NUM_DATA_INTS_TO_SEND] OF INTEGER
-  BEGIN
-    local_status = send_request_header(action, job_id, log_prefix)
-    IF local_status <> SUCCESS_STATUS THEN RETURN(GRI_ERR_INTERNAL_ERROR); ENDIF
-
-    local_status = send_pose_data(log_prefix)
-    IF local_status <> SUCCESS_STATUS THEN RETURN(GRI_ERR_INTERNAL_ERROR); ENDIF
-
-    data_to_send[1] = d1
-    data_to_send[2] = d2
-    data_to_send[3] = d3
-    data_to_send[4] = d4
-    local_status = send_data_integers(data_to_send, NUM_DATA_INTS_TO_SEND, log_prefix)
-    IF local_status <> SUCCESS_STATUS THEN RETURN(GRI_ERR_INTERNAL_ERROR); ENDIF
-
-    server_error = read_response_header_with_error_code(action, job_id, log_prefix)
-    IF server_error = ERR_COMM_FAILED THEN
-      RETURN(GRI_ERR_INTERNAL_ERROR)
-    ENDIF
-
-    -- Always drain pose (not used) silently: read 7 int32s without logging
-    FOR i_reg = 1 TO 7 DO
-      read g_file_var(dummy_int::KAREL_INT_SIZE)
-      local_status = IO_STATUS(g_file_var)
-      IF local_status <> SUCCESS_STATUS THEN RETURN(GRI_ERR_INTERNAL_ERROR); ENDIF
-    ENDFOR
-
-    local_status = read_response_data_integers(response_data, RESP_NUM_DATA_INTS_RECV, log_prefix)
-    IF local_status <> SUCCESS_STATUS THEN RETURN(GRI_ERR_INTERNAL_ERROR); ENDIF
-
-    -- Map registers uniformly
-    SET_INT_REG(150, server_error, local_status)
-    IF server_error = GRI_ERR_NO_ERROR THEN
-      FOR i_reg = 1 TO RESP_NUM_DATA_INTS_RECV DO
-        SET_INT_REG(150 + i_reg, response_data[i_reg], local_status)
-      ENDFOR
-      IF map_status THEN
-        job_status_val = response_data[2]
-        WRITE TPDISPLAY(log_prefix, 'Success - Status: ', job_status_val, ' (', get_job_status_message(job_status_val), ')', CR)
-        WRITE g_log_file(log_prefix, 'Success - Status: ', job_status_val, ' (', get_job_status_message(job_status_val), ')', CR)
-        RETURN(job_status_val)
+      IF action = REQ_ACTION_GET_JOB_STATUS THEN
+        i = unpack_int32(response, RESP_DATA_OFFSET + 4)
+        WRITE TPDISPLAY(log_prefix, 'Success - Status: ', i, ' (', get_job_status_message(i), ')', CR)
+        WRITE g_log_file(log_prefix, 'Success - Status: ', i, ' (', get_job_status_message(i), ')', CR)
       ELSE
         WRITE TPDISPLAY(log_prefix, 'Success', CR)
         WRITE g_log_file(log_prefix, 'Success', CR)
-        RETURN(server_error)
-      ENDIF
-    ELSE
-      FOR i_reg = 1 TO RESP_NUM_DATA_INTS_RECV DO
-        SET_INT_REG(150 + i_reg, 0, local_status)
-      ENDFOR
-      WRITE TPDISPLAY(log_prefix, 'ERROR ', server_error, ' - ', get_error_message(server_error), CR)
-      WRITE g_log_file(log_prefix, 'ERROR ', server_error, ' - ', get_error_message(server_error), CR)
-      IF map_status THEN
-        RETURN(JOB_STATUS_UNKNOWN)
-      ELSE
-        RETURN(server_error)
       ENDIF
     ENDIF
-  END gri_communicate_no_pose
-
--- Removed: gri_communicate_for_status (use gri_communicate_no_pose with map_status=TRUE)
-
--- Helper routine for confirmation functions (like HEC routines)
--- Removed: gri_communicate_for_confirmation (use gri_communicate_no_pose with map_status=FALSE)
+  END gri_request

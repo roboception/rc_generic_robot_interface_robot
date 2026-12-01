@@ -5,401 +5,250 @@ PROGRAM GRI_COMM_BACKGROUND
 %COMMENT = 'GRI Communication Background Program v12'
 
 -- GRI Background Communication Program
--- Monitors registers for commands from TP programs
--- Calls appropriate KAREL routines and returns status
+-- Monitors R[141] for commands from the TP programs, sends the matching GRI request and maps
+-- the response to R[150..160] / PR[53]. Register numbers: gri_common_const.kl.
 
-  
 CONST
-  -- Register definitions
-  REG_COMMAND = 141          -- Command register (TP -> KAREL)
-  REG_PARAM_0 = 142          -- Parameter 0 register
-  REG_PARAM_1 = 143          -- Parameter 1 register
-  REG_PARAM_2 = 144          -- Parameter 2 register
-  REG_STATUS = 148           -- Processing flag (99 while processing, 0 idle)
-  REG_COMM_STATUS = 149      -- Communication handshake register
-  -- Data registers (server-mapped)
-  REG_GRI_ERROR = 150        -- GRI error code register (server-mapped)
-  REG_DATA_1 = 151           -- data_1 (module return)
-  REG_DATA_2 = 152           -- data_2 (remaining primary OR job status for GET_JOB_STATUS)
-  REG_DATA_3 = 153           -- data_3 (remaining related)
-  REG_DATA_4 = 154           -- data_4
-  REG_DATA_5 = 155           -- data_5
-  REG_DATA_6 = 156           -- data_6
-  REG_DATA_7 = 157           -- data_7
-  REG_DATA_8 = 158           -- data_8
-  REG_DATA_9 = 159           -- data_9
-  REG_DATA_10 = 160          -- data_10
-  
-  -- Debug control register
-  REG_DEBUG_FLAG = 140       -- R[140] debug flag (0=off, 1=on)
-
-  
-  -- GRI Communication Commands (TP->KAREL)
-  GRI_CMD_IDLE = -1          -- System idle
+  GRI_CMD_IDLE = -1          -- R[141] when no command is pending
   GRI_CMD_QUIT = 99          -- Quit background program
-  
-  -- GRI Status codes
-  GRI_STATUS_IDLE = 0        -- System idle
-  GRI_STATUS_PROCESSING = 99 -- Processing command
-  GRI_STATUS_SUCCESS = 1     -- Command successful
-  GRI_STATUS_ERROR = -1      -- Command failed
-  
-  -- (No legacy object status constants)
+  GRI_STATUS_IDLE = 0        -- R[148] idle
+  GRI_STATUS_PROCESSING = 99 -- R[148] while a command runs
+  LOG_PATH = 'UD1:gri_comm_background.txt'
 
-
--- Global file variables - shared with included routines
 VAR
-  g_file_var : FILE          -- Global file variable for socket comms
-  g_log_file : FILE          -- Global file variable for logging
-  g_log_path : STRING[30]    -- Log file path for open/append cycles
-  command_reg : INTEGER      -- Current command from TP
-  status_reg : INTEGER       -- Status to return to TP
-  last_command : INTEGER     -- Previous command (for change detection)
-  g_debug_bytes_enabled : BOOLEAN -- Enable byte-wise logging when TRUE
-  
-  -- Parameters from TP programs
-  param_0 : INTEGER          -- General parameter 0
-  param_1 : INTEGER          -- General parameter 1
-  param_2 : INTEGER          -- General parameter 2
-  
-  -- GRI function results
-  gri_result : INTEGER       -- Result from GRI function calls
-  
-  -- Communication variables
-  main_status : INTEGER      -- Main program status
-  entry : INTEGER            -- For system configuration
-  
-  -- Variables for get_next_grasp
-  robot_pose : XYZWPR
-  next_rem_primary : INTEGER
-  next_rem_related : INTEGER
-  
-  %INCLUDE gri_common_const         -- Include all common constants
-  %INCLUDE gri_job_sync_routine     -- trigger_job_sync
-  %INCLUDE gri_job_async_routine    -- trigger_job_async
-  %INCLUDE gri_get_job_status_routine -- get_job_status
-  %INCLUDE gri_get_next_grasp_routine -- get_next_grasp
-  %INCLUDE gri_get_related_grasp_routine -- get_related_grasp
-%INCLUDE gri_hec_routines         -- hec_init, hec_set_pose, hec_calibrate
+  g_file_var : FILE          -- socket C3:
+  g_log_file : FILE          -- log file
+  g_debug_bytes_enabled : BOOLEAN -- log all request/response bytes (R[140]=1)
+  g_comm_failed : BOOLEAN    -- set on a communication failure, ends the main loop
+  command_reg : INTEGER      -- current command from TP
+  main_status : INTEGER
+  entry : INTEGER            -- for GET_VAR/SET_VAR
+  heartbeat_val : INTEGER    -- R[149] as read in the main loop
+  real_flag : BOOLEAN        -- GET_REG outputs, unused
+  real_val : REAL
 
--- Helper routine to initialize pose variables to avoid uninitialized data error
-ROUTINE initialize_pose_variables
+%INCLUDE gri_common_const
+
+-- Message to the pendant and the log
+ROUTINE say(msg : STRING)
   BEGIN
-    robot_pose.X = 0.0
-    robot_pose.Y = 0.0
-    robot_pose.Z = 0.0
-    robot_pose.W = 0.0
-    robot_pose.P = 0.0
-    robot_pose.R = 0.0
-    next_rem_primary = 0
-    next_rem_related = 0
-  END initialize_pose_variables
+    WRITE g_log_file('[GRI_COMM] ', msg, CR)
+    WRITE TPDISPLAY('[GRI_COMM] ', msg, CR)
+  END say
 
--- (Removed obsolete helper routines; uniform mapping handled in comm helpers)
+-- Startup failed: R[149]=-1 tells GRI_OPEN_COMMUNICATION, then stop
+ROUTINE fatal(msg : STRING; hint : STRING)
+  BEGIN
+    say('[FATAL] ' + msg)
+    say('[FATAL] ' + hint)
+    DELAY 2000  -- Give messages time to display before TP shows error
+    SET_INT_REG(REG_COMM_STATUS, -1, main_status)
+    CLOSE FILE g_log_file
+    ABORT
+  END fatal
+
+ROUTINE action_name(cmd : INTEGER) : STRING
+  BEGIN
+    SELECT cmd OF
+      CASE (REQ_ACTION_TRIGGER_JOB_SYNC):
+        RETURN('TRIGGER_JOB_SYNC')
+      CASE (REQ_ACTION_TRIGGER_JOB_ASYNC):
+        RETURN('TRIGGER_JOB_ASYNC')
+      CASE (REQ_ACTION_GET_JOB_STATUS):
+        RETURN('GET_JOB_STATUS')
+      CASE (REQ_ACTION_GET_NEXT_POSE):
+        RETURN('GET_NEXT_POSE')
+      CASE (REQ_ACTION_GET_RELATED_POSE):
+        RETURN('GET_RELATED_POSE')
+      CASE (REQ_ACTION_HEC_INIT):
+        RETURN('HEC_INIT')
+      CASE (REQ_ACTION_HEC_SET_POSE):
+        RETURN('HEC_SET_POSE')
+      CASE (REQ_ACTION_HEC_CALIBRATE):
+        RETURN('HEC_CALIBRATE')
+      CASE (GRI_CMD_QUIT):
+        RETURN('GRI_QUIT')
+      ELSE:
+        RETURN('UNKNOWN_ACTION')
+    ENDSELECT
+  END action_name
 
 ROUTINE initialize_communication
   VAR
-    sv_code_id : STRING[20]
-    get_status : INTEGER
     debug_flag_reg : INTEGER
-    dummy_bool : BOOLEAN
-    dummy_real : REAL
-    is_simulation : BOOLEAN
   BEGIN
-    -- Initialize communication
-    g_log_path = 'UD1:gri_comm_background.txt'
-    OPEN FILE g_log_file('RW', g_log_path)
+    OPEN FILE g_log_file('RW', LOG_PATH)
     IF IO_STATUS(g_log_file) <> SUCCESS_STATUS THEN
-      WRITE TPDISPLAY('[GRI_COMM] Log file open failed. Path: ', g_log_path, CR)
+      WRITE TPDISPLAY('[GRI_COMM] Log file open failed. Path: ', LOG_PATH, CR)
     ENDIF
-    
-    WRITE g_log_file('[GRI_COMM] Background program started', CR); WRITE TPDISPLAY('[GRI_COMM] Background program started', CR)
-    
-    -- Configure socket port (C3)
-    WRITE g_log_file('[GRI_COMM] Configuring socket C3...', CR); WRITE TPDISPLAY('[GRI_COMM] Configuring socket C3...', CR)
-    SET_VAR(entry, '*SYSTEM*', '$HOSTC_CFG[3].$SERVER_PORT', SERVER_PORT, main_status)
-    IF main_status <> SUCCESS_STATUS THEN
-      WRITE TPDISPLAY('[GRI_COMM] [FATAL] Socket C3 not configured!', CR); WRITE g_log_file('[GRI_COMM] [FATAL] Socket C3 not configured!', CR)
-      WRITE TPDISPLAY('[GRI_COMM] [FATAL] Follow socket setup instructions', CR); WRITE g_log_file('[GRI_COMM] [FATAL] Follow socket setup instructions', CR)
-      DELAY 2000  -- Give messages time to display before TP shows error
-      SET_INT_REG(REG_COMM_STATUS, -1, main_status)
-      CLOSE FILE g_log_file
-      ABORT
-    ENDIF
-    
-    -- Connect to server (this may block if server unavailable)
-    WRITE g_log_file('[GRI_COMM] Connecting to GRI server...', CR); WRITE TPDISPLAY('[GRI_COMM] Connecting to GRI server...', CR)
-    
-    MSG_CONNECT(CLIENT_TAG, main_status)
-    
-    IF main_status <> SUCCESS_STATUS THEN
-      WRITE TPDISPLAY('[GRI_COMM] [FATAL] Connection failed!', CR); WRITE g_log_file('[GRI_COMM] [FATAL] Connection failed!', CR)
-      WRITE TPDISPLAY('[GRI_COMM] [FATAL] Check GRI server is running', CR); WRITE g_log_file('[GRI_COMM] [FATAL] Check GRI server is running', CR)
-      DELAY 2000  -- Give messages time to display before TP shows error
-      SET_INT_REG(REG_COMM_STATUS, -1, main_status)
-      CLOSE FILE g_log_file
-      ABORT
-    ENDIF
-    
-    WRITE g_log_file('[GRI_COMM] Connection successful!', CR); WRITE TPDISPLAY('[GRI_COMM] Connection successful!', CR)
-    
-    -- Open file for communication
-    OPEN FILE g_file_var('RW', CLIENT_TAG)
-    main_status = IO_STATUS(g_file_var)
-    IF main_status <> SUCCESS_STATUS THEN
-      WRITE TPDISPLAY('[GRI_COMM] [FATAL] File open failed!', CR); WRITE g_log_file('[GRI_COMM] [FATAL] File open failed!', CR)
-      MSG_DISCO(CLIENT_TAG, main_status)
-      DELAY 2000  -- Give messages time to display before TP shows error
-      SET_INT_REG(REG_COMM_STATUS, -1, main_status)
-      CLOSE FILE g_log_file
-      ABORT
-    ENDIF
-    
-    SET_FILE_ATR(g_file_var, ATR_UF)
-    
-    -- Configure endianness handling for cross-platform compatibility
-    -- Dual detection method: automatic + manual override
-    -- FALLBACK: Always assume production mode for safety
-    is_simulation = FALSE
-    
-    -- Primary detection: Check software version for Roboguide signature
-    GET_VAR(entry, '*SYSTEM*', '$SCR_GRP[1].$SV_CODE_ID', sv_code_id, get_status)
-    IF get_status = 0 THEN
-      -- Robust check: starts with '123456' and has sufficient length
-      IF (STR_LEN(sv_code_id) >= 6) AND (SUB_STR(sv_code_id, 1, 6) = '123456') THEN
-        is_simulation = TRUE
-        WRITE g_log_file('[GRI_COMM] Detected Roboguide simulation (SV_CODE_ID: ', sv_code_id, ')', CR)
-      ELSE
-        WRITE g_log_file('[GRI_COMM] Physical controller detected (SV_CODE_ID: ', sv_code_id, ')', CR)
+    say('Background program started')
+
+    -- Configure socket client (C3)
+    say('Configuring socket C3...')
+    main_status = SUCCESS_STATUS
+    IF SERVER_IP <> '' THEN
+      -- Full client setup from code, replaces the Host Comm menu on the pendant
+      SET_VAR(entry, '*SYSTEM*', '$HOSTC_CFG[3].$PROTOCOL', 'SM', main_status)
+      IF main_status = SUCCESS_STATUS THEN
+        SET_VAR(entry, '*SYSTEM*', '$HOSTC_CFG[3].$COMMENT', 'GRI', main_status)
       ENDIF
-    ELSE
-      WRITE g_log_file('[GRI_COMM] Could not read SV_CODE_ID, assuming physical controller', CR)
+      IF main_status = SUCCESS_STATUS THEN
+        SET_VAR(entry, '*SYSTEM*', '$HOSTC_CFG[3].$REMOTE', SERVER_IP, main_status)
+      ENDIF
+      IF main_status = SUCCESS_STATUS THEN
+        SET_VAR(entry, '*SYSTEM*', '$HOSTC_CFG[3].$STRT_REMOTE', SERVER_IP, main_status)
+      ENDIF
+      IF main_status = SUCCESS_STATUS THEN
+        SET_VAR(entry, '*SYSTEM*', '$HOSTC_CFG[3].$OPER', 3, main_status)   -- startup state START
+      ENDIF
+      IF main_status = SUCCESS_STATUS THEN
+        SET_VAR(entry, '*SYSTEM*', '$HOSTC_CFG[3].$STATE', 3, main_status)  -- current state START
+      ENDIF
+      WRITE g_log_file('[GRI_COMM] C3 set to SM ', SERVER_IP, ' status ', main_status, CR)
     ENDIF
-    
-    -- Do not use ATR_REVERSE; we pack/unpack little-endian manually for all 4-byte fields
-    WRITE g_log_file('[GRI_COMM] Using manual little-endian packing/unpacking (ATR_REVERSE disabled)', CR)
-    
-    -- Read debug flag (R[140]) to optionally enable debug logging
-    g_debug_bytes_enabled = FALSE
-    GET_REG(REG_DEBUG_FLAG, dummy_bool, debug_flag_reg, dummy_real, get_status)
-    IF (get_status = 0) AND (debug_flag_reg = 1) THEN
-      g_debug_bytes_enabled = TRUE
-      WRITE g_log_file('[GRI_COMM] Debug logging enabled (R[', REG_DEBUG_FLAG, ']=1)', CR)
-    ELSE
-      WRITE g_log_file('[GRI_COMM] Debug logging disabled (R[', REG_DEBUG_FLAG, ']!=1 or read error)', CR)
+    IF main_status = SUCCESS_STATUS THEN
+      SET_VAR(entry, '*SYSTEM*', '$HOSTC_CFG[3].$SERVER_PORT', SERVER_PORT, main_status)
+    ENDIF
+    IF main_status <> SUCCESS_STATUS THEN
+      fatal('Socket C3 not configured!', 'Follow socket setup instructions')
     ENDIF
 
-    -- FORCE DEBUG - remove after testing
-    -- g_debug_bytes_enabled = TRUE  -- TODO: disable this line to use R[140] for debug control
-    
-    WRITE g_log_file('[GRI_COMM] Socket ', CLIENT_TAG, ' opened successfully', CR); WRITE TPDISPLAY('[GRI_COMM] Socket ', CLIENT_TAG, ' opened successfully', CR)
+    -- Connect to server (this may block if server unavailable)
+    say('Connecting to GRI server...')
+    MSG_CONNECT(CLIENT_TAG, main_status)
+    IF main_status <> SUCCESS_STATUS THEN
+      fatal('Connection failed!', 'Check GRI server is running')
+    ENDIF
+    say('Connection successful!')
+
+    OPEN FILE g_file_var('RW', CLIENT_TAG)
+    IF IO_STATUS(g_file_var) <> SUCCESS_STATUS THEN
+      MSG_DISCO(CLIENT_TAG, main_status)
+      fatal('File open failed!', 'Check socket C3 configuration')
+    ENDIF
+    -- Binary I/O; all multi-byte fields are packed little-endian by hand
+    SET_FILE_ATR(g_file_var, ATR_UF)
+
+    -- R[140]=1 enables the byte dump of every request/response
+    g_debug_bytes_enabled = FALSE
+    GET_REG(REG_DEBUG_FLAG, real_flag, debug_flag_reg, real_val, main_status)
+    IF (main_status = SUCCESS_STATUS) AND (debug_flag_reg = 1) THEN
+      g_debug_bytes_enabled = TRUE
+    ENDIF
+    WRITE g_log_file('[GRI_COMM] Debug byte logging: ', g_debug_bytes_enabled, ' (R[', REG_DEBUG_FLAG, ']=1 enables it)', CR)
+
+    say('Socket ' + CLIENT_TAG + ' opened successfully')
   END initialize_communication
 
 ROUTINE process_command
   VAR
-    real_flag : BOOLEAN
-    real_val : REAL
-    action_name : STRING[20]
+    param_0 : INTEGER
+    param_1 : INTEGER
+    i : INTEGER
+    prefix : STRING[24]
+    data_array : ARRAY[NUM_DATA_INTS_TO_SEND] OF INTEGER
   BEGIN
-    -- Get command and parameters from registers
     GET_REG(REG_COMMAND, real_flag, command_reg, real_val, main_status)
+    IF command_reg = GRI_CMD_IDLE THEN
+      RETURN
+    ENDIF
+    -- TP programs write the parameters before the command
     GET_REG(REG_PARAM_0, real_flag, param_0, real_val, main_status)
     GET_REG(REG_PARAM_1, real_flag, param_1, real_val, main_status)
-    GET_REG(REG_PARAM_2, real_flag, param_2, real_val, main_status)
-    
-    -- Process command if it has changed
-    IF command_reg <> last_command THEN
-      last_command = command_reg
-      
-      
-      -- Set processing status (does not overlap with data mapping registers)
-      SET_INT_REG(REG_STATUS, GRI_STATUS_PROCESSING, main_status)
-      
-      action_name = 'UNKNOWN_ACTION'
-      -- Precompute action name and log BEFORE executing the action
-      SELECT command_reg OF
-        CASE (REQ_ACTION_TRIGGER_JOB_SYNC):
-          action_name = 'TRIGGER_JOB_SYNC'
-        CASE (REQ_ACTION_TRIGGER_JOB_ASYNC):
-          action_name = 'TRIGGER_JOB_ASYNC'
-        CASE (REQ_ACTION_GET_JOB_STATUS):
-          action_name = 'GET_JOB_STATUS'
-        CASE (REQ_ACTION_GET_NEXT_POSE):
-          action_name = 'GET_NEXT_POSE'
-        CASE (REQ_ACTION_GET_RELATED_POSE):
-          action_name = 'GET_RELATED_POSE'
-        CASE (REQ_ACTION_HEC_INIT):
-          action_name = 'HEC_INIT'
-        CASE (REQ_ACTION_HEC_SET_POSE):
-          action_name = 'HEC_SET_POSE'
-        CASE (REQ_ACTION_HEC_CALIBRATE):
-          action_name = 'HEC_CALIBRATE'
-        CASE (GRI_CMD_QUIT):
-          action_name = 'GRI_QUIT'
-        CASE (GRI_CMD_IDLE):
-          action_name = 'IDLE'
-      ENDSELECT
+    SET_INT_REG(REG_STATUS, GRI_STATUS_PROCESSING, main_status)
 
-      WRITE g_log_file('[GRI_COMM] ACTION ', command_reg, ' - ', action_name, CR); WRITE TPDISPLAY('[GRI_COMM] ACTION ', command_reg, ' - ', action_name, CR)
-      
-      SELECT command_reg OF
-        
-        -- POSE-RETURNING FUNCTIONS: All use consistent pattern
-        CASE (REQ_ACTION_TRIGGER_JOB_SYNC):
-          -- Initialize pose to avoid uninitialized data error
-          initialize_pose_variables
-          gri_result = trigger_job_sync(param_0, robot_pose, next_rem_primary, next_rem_related)
-          
-          -- Mapping handled in communication helpers
-          
-        CASE (REQ_ACTION_GET_NEXT_POSE):
-          -- Initialize pose to avoid uninitialized data error
-          initialize_pose_variables
-          gri_result = get_next_grasp(param_0, robot_pose, next_rem_primary, next_rem_related)
-          
-          -- Mapping handled in communication helpers
-          
-        CASE (REQ_ACTION_GET_RELATED_POSE):
-          -- Initialize pose to avoid uninitialized data error
-          initialize_pose_variables
-          gri_result = get_related_grasp(param_0, robot_pose, next_rem_primary, next_rem_related)
-          
-          -- Mapping handled in communication helpers
-          
-        -- STATUS FUNCTIONS: R[150] = status code, R[151] = completion
-        CASE (REQ_ACTION_GET_JOB_STATUS):
-          gri_result = get_job_status(param_0)
-          
-          -- Mapping handled in communication helpers
-          
-        -- CONFIRMATION FUNCTIONS: R[150] = result, R[151] = completion
-        CASE (REQ_ACTION_TRIGGER_JOB_ASYNC):
-          gri_result = trigger_job_async(param_0)
-          
-          -- Mapping handled in communication helpers
-          
-        CASE (REQ_ACTION_HEC_INIT):
-          gri_result = hec_init(param_0)
-          
-          -- Mapping handled in communication helpers
-          
-        CASE (REQ_ACTION_HEC_SET_POSE):
-          gri_result = hec_set_pose(param_0, param_1)
-          
-          -- Mapping handled in communication helpers
-          
-        CASE (REQ_ACTION_HEC_CALIBRATE):
-          gri_result = hec_calibrate(param_0)
-          
-          -- Mapping handled in communication helpers
-          
-        CASE (GRI_CMD_QUIT):
-          WRITE g_log_file('[GRI_COMM] Quitting...', CR); WRITE TPDISPLAY('[GRI_COMM] Quitting...', CR)
-          gri_result = GRI_ERR_NO_ERROR
-          
-          -- Mapping handled in communication helpers
-          -- Exit will be handled in main loop
-          
-        CASE (GRI_CMD_IDLE):
-          -- Do nothing, just acknowledge
-          gri_result = GRI_ERR_NO_ERROR
-          -- No register writes here; idle acknowledgement only
-          
-        ELSE:
-          WRITE g_log_file('[GRI_COMM] Unknown command: ', command_reg, CR); WRITE TPDISPLAY('[GRI_COMM] Unknown command: ', command_reg, CR)
-          gri_result = GRI_ERR_INVALID_ACTION
-          
-          -- Set GRI error and clear server-mapped data registers
-          SET_INT_REG(150, gri_result, main_status)
-          SET_INT_REG(151, 0, main_status)
-          SET_INT_REG(152, 0, main_status)
-          SET_INT_REG(153, 0, main_status)
-          SET_INT_REG(154, 0, main_status)
-          SET_INT_REG(155, 0, main_status)
-          SET_INT_REG(156, 0, main_status)
-          SET_INT_REG(157, 0, main_status)
-          SET_INT_REG(158, 0, main_status)
-          SET_INT_REG(159, 0, main_status)
-          SET_INT_REG(160, 0, main_status)
-          
-      ENDSELECT
-      
-      -- Reset command register to idle and clear processing flag
-      SET_INT_REG(REG_COMMAND, GRI_CMD_IDLE, main_status)
-      last_command = GRI_CMD_IDLE  -- Update last_command to prevent re-processing same command
-      SET_INT_REG(REG_STATUS, GRI_STATUS_IDLE, main_status)
-      
-      -- (log left open; per-command flush disabled due to append mode incompatibility)
-      
-    ENDIF
+    prefix = '[' + action_name(command_reg) + '] '
+    WRITE g_log_file('[GRI_COMM] ACTION ', command_reg, ' - ', action_name(command_reg), ' param ', param_0, ' ', param_1, CR)
+    WRITE TPDISPLAY('[GRI_COMM] ACTION ', command_reg, ' - ', action_name(command_reg), CR)
+
+    FOR i = 1 TO NUM_DATA_INTS_TO_SEND DO
+      data_array[i] = 0
+    ENDFOR
+    SELECT command_reg OF
+      -- job id in param 0; triggers send the dynamic args from R[161..164]
+      CASE (REQ_ACTION_TRIGGER_JOB_SYNC, REQ_ACTION_TRIGGER_JOB_ASYNC):
+        take_dynamic_args(data_array, prefix)
+        gri_request(command_reg, param_0, data_array, prefix)
+      CASE (REQ_ACTION_GET_JOB_STATUS, REQ_ACTION_GET_NEXT_POSE, REQ_ACTION_GET_RELATED_POSE):
+        gri_request(command_reg, param_0, data_array, prefix)
+      -- HEC: data_1 = pipeline (param 0), data_2 = slot (param 1)
+      CASE (REQ_ACTION_HEC_INIT, REQ_ACTION_HEC_CALIBRATE):
+        data_array[1] = param_0
+        gri_request(command_reg, 0, data_array, prefix)
+      CASE (REQ_ACTION_HEC_SET_POSE):
+        data_array[1] = param_0
+        data_array[2] = param_1
+        gri_request(command_reg, 0, data_array, prefix)
+      CASE (GRI_CMD_QUIT):
+        say('Quitting...')
+      ELSE:
+        set_client_result(GRI_ERR_INVALID_ACTION, prefix)
+    ENDSELECT
+
+    -- Reset command register to idle and clear processing flag
+    SET_INT_REG(REG_COMMAND, GRI_CMD_IDLE, main_status)
+    SET_INT_REG(REG_STATUS, GRI_STATUS_IDLE, main_status)
   END process_command
 
 BEGIN -- Main program loop
   WRITE TPDISPLAY('[GRI_COMM] Starting background communication program', CR)
-  
-  -- Initialize variables
   command_reg = GRI_CMD_IDLE
-  last_command = GRI_CMD_IDLE
-  status_reg = GRI_STATUS_IDLE
-  
-  -- Set initial register values and register comments
+  g_comm_failed = FALSE
   SET_INT_REG(REG_COMMAND, GRI_CMD_IDLE, main_status)
   SET_INT_REG(REG_STATUS, GRI_STATUS_IDLE, main_status)
-  
-  -- Add register comments for user-friendly interface
+
+  -- Register comments for the pendant
+  SET_REG_CMT(REG_DEBUG_FLAG, 'gri debug (0=off,1=on)', main_status)
   SET_REG_CMT(REG_COMMAND, 'gri command', main_status)
-  SET_REG_CMT(REG_STATUS, 'gri processing (99 while processing, 0 idle)', main_status) 
   SET_REG_CMT(REG_PARAM_0, 'gri param 0', main_status)
   SET_REG_CMT(REG_PARAM_1, 'gri param 1', main_status)
   SET_REG_CMT(REG_PARAM_2, 'gri param 2', main_status)
-  -- (no generic result/remaining aliases; see explicit data_2/data_3 below)
+  SET_REG_CMT(REG_STATUS, 'gri processing (99 while processing, 0 idle)', main_status)
   SET_REG_CMT(REG_COMM_STATUS, 'gri comm status', main_status)
-  SET_REG_CMT(REG_DEBUG_FLAG, 'gri debug (0=off,1=on)', main_status)
-  
-  -- Add GRI register pattern comments
   SET_REG_CMT(REG_GRI_ERROR, 'gri error code', main_status)
   SET_REG_CMT(REG_DATA_1, 'data_1 (module return)', main_status)
-  SET_REG_CMT(REG_DATA_2, 'data_2 (remaining primary OR job status)', main_status)
-  SET_REG_CMT(REG_DATA_3, 'data_3 (remaining related)', main_status)
-  SET_REG_CMT(REG_DATA_4, 'data_4', main_status)
-  SET_REG_CMT(REG_DATA_5, 'data_5', main_status)
-  SET_REG_CMT(REG_DATA_6, 'data_6', main_status)
-  SET_REG_CMT(REG_DATA_7, 'data_7', main_status)
-  SET_REG_CMT(REG_DATA_8, 'data_8', main_status)
-  SET_REG_CMT(REG_DATA_9, 'data_9', main_status)
-  SET_REG_CMT(REG_DATA_10, 'data_10', main_status)
+  SET_REG_CMT(REG_DATA_1 + 1, 'data_2 (remaining primary OR job status)', main_status)
+  SET_REG_CMT(REG_DATA_1 + 2, 'data_3 (remaining related)', main_status)
+  SET_REG_CMT(REG_DATA_1 + 3, 'data_4', main_status)
+  SET_REG_CMT(REG_DATA_1 + 4, 'data_5', main_status)
+  SET_REG_CMT(REG_DATA_1 + 5, 'data_6', main_status)
+  SET_REG_CMT(REG_DATA_1 + 6, 'data_7', main_status)
+  SET_REG_CMT(REG_DATA_1 + 7, 'data_8', main_status)
+  SET_REG_CMT(REG_DATA_1 + 8, 'data_9', main_status)
+  SET_REG_CMT(REG_DATA_1 + 9, 'data_10', main_status)
+  -- Dynamic args for the next job trigger (reset to 0 after each trigger)
+  SET_REG_CMT(REG_SEND_DATA_1, 'gri send data_1', main_status)
+  SET_REG_CMT(REG_SEND_DATA_1 + 1, 'gri send data_2', main_status)
+  SET_REG_CMT(REG_SEND_DATA_1 + 2, 'gri send data_3', main_status)
+  SET_REG_CMT(REG_SEND_DATA_1 + 3, 'gri send data_4', main_status)
+  SET_PREG_CMT(PREG_POSE, 'gri move pose', main_status)
 
-  -- (no separate pose-ready flag; pose is written to PR[53] on success)
-  -- Position register comments
-  SET_PREG_CMT(51, 'gri next grasp', main_status)
-  SET_PREG_CMT(53, 'gri move pose', main_status)
-  
-  -- Initialize communication
   initialize_communication
-  
+
   -- Set handshake register to 0 (ready) - allows TP programs to proceed
   SET_INT_REG(REG_COMM_STATUS, 0, main_status)
   WRITE TPDISPLAY('[GRI_COMM] Communication ready - R149=0', CR)
-  
-  -- Main monitoring loop
-  WHILE command_reg <> GRI_CMD_QUIT DO
+
+  -- Main monitoring loop. R[149] is kept at 0 while running: GRI_OPEN_COMMUNICATION sets it
+  -- to -1 and only starts this program if it is not reset within a second.
+  WHILE (command_reg <> GRI_CMD_QUIT) AND (NOT g_comm_failed) DO
+    GET_REG(REG_COMM_STATUS, real_flag, heartbeat_val, real_val, main_status)
+    IF (main_status = SUCCESS_STATUS) AND (heartbeat_val <> 0) THEN
+      SET_INT_REG(REG_COMM_STATUS, 0, main_status)
+    ENDIF
     process_command
     DELAY 100  -- Small delay to prevent excessive CPU usage
   ENDWHILE
-  
-  -- Cleanup when quit command received
-  -- Close socket file
+  IF g_comm_failed THEN
+    say('Communication failed, stopping (R[149]=-1)')
+  ENDIF
+
+  -- Cleanup: close socket file and disconnect
   CLOSE FILE g_file_var
-  main_status = IO_STATUS(g_file_var)
-  
-  -- Disconnect socket connection (CRITICAL - this was missing!)
   MSG_DISCO(CLIENT_TAG, main_status)
   WRITE g_log_file('[GRI_COMM] Socket disc., status: ', main_status, CR); WRITE TPDISPLAY('[GRI_COMM] Socket disc., status: ', main_status, CR)
-  
-  -- Close log file
   CLOSE FILE g_log_file
-  
+
   -- Reset handshake register to indicate program stopped
   SET_INT_REG(REG_COMM_STATUS, -1, main_status)
-  
 END GRI_COMM_BACKGROUND

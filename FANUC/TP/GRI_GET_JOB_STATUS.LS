@@ -7,7 +7,7 @@ CREATE		= DATE 25-01-07  TIME 18:00:00;
 MODIFIED	= DATE 25-01-07  TIME 22:30:00;
 FILE_NAME	= ;
 VERSION		= 0;
-LINE_COUNT	= 24;
+LINE_COUNT	= 25;
 MEMORY_SIZE	= 1200;
 PROTECT		= READ_WRITE;
 TCD:  STACK_SIZE	= 0,
@@ -43,5 +43,6 @@ CONTROL_CODE	= 00000000 00000000;
   22:  LBL[99] ;
   23:  !Communication not ready ;
   24:  MESSAGE[GRI comm not ready] ;
+  25:  R[150:gri error code]=(-100) ;
 /POS
 /END 

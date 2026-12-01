@@ -91,7 +91,7 @@ For complete technical specifications, field layouts, and implementation details
 
 **FANUC KAREL/TP Integration**
 - Uses EULER_ZYX_B_DEG pose format (format code 26)
-- Rotation components packed as [R, P, W] in degrees
+- Rotation components packed as [W, P, R] in degrees (rot_1 = W about X, rot_3 = R about Z)
 - See `FANUC/README_FANUC.md` for detailed usage instructions
 
 

@@ -46,6 +46,6 @@ CONTROL_CODE	= 00000000 00000000;
   25:  END ;
   26:  LBL[99] ;
   27:  !Communication not ready ;
-  28:  R[150:gri error code]=23    ;
+  28:  R[150:gri error code]=(-100) ;
 /POS
 /END 

@@ -50,7 +50,7 @@ CONTROL_CODE	= 00000000 00000000;
   29:  MESSAGE[Pose received - PR[53]] ;
   30:  LBL[90] ;
   31:  CALL GRI_QUIT ;
-  32:  MESSAGE[GRI Async Example Failed] ;
+  32:  MESSAGE[GRI Async Example done] ;
   33:  JMP LBL[100] ;
   34:  LBL[100] ;
 /POS

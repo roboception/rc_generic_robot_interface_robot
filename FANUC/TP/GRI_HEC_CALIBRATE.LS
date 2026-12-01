@@ -34,13 +34,13 @@ CONTROL_CODE	= 00000000 00000000;
   13:  !Check result using uniform mapping ;
   14:  IF R[150:gri error code]=0,JMP LBL[20] ;
   15:  MESSAGE[GRI error, see R150/R151] ;
-  16:  JMP LBL[20] ;
+  16:  END ;
   17:  LBL[20] ;
   18:  MESSAGE[HEC OK] ;
   19:  END ;
   20:  LBL[99] ;
   21:  !Communication not ready ;
-  22:  R[150:gri error code]=23    ;
+  22:  R[150:gri error code]=(-100) ;
   23:  MESSAGE[HEC Comm Not Ready] ;
 /POS
 /END 
