@@ -221,7 +221,7 @@ The hand-eye calibration determines the transformation between the robot's flang
   - Example: `hec_init(1 \debug:=TRUE)`
 
 * `hec_set_pose(pipeline_id, slot, pose \debug)`
-  - Records a robot pose for calibration
+  - Records a robot pose for calibration in `slot` 1..8
   - Example: `hec_set_pose(1, 1, current_pose \debug:=TRUE)`
 
 * `hec_calibrate(pipeline_id \debug)`

@@ -63,7 +63,7 @@ Assign variables to your needs:
 | `var_action` | `int` | **Required.** Action ID (1-9). See Table below. |
 | `var_job_id` | `int` | **Required.** Job ID to trigger (e.g., `1`). See [Job Definition](https://doc.rc-cube.com/latest/en/gri.html#job-definition). |
 | `var_data_1_in` | `int` | Optional input data (default 0). <br>For HEC actions (7, 8, 9): **Pipeline ID**. |
-| `var_data_2_in` | `int` | Optional input data (default 0). <br>For `HEC_SET_POSE` (8): **Slot ID (0–7)**. |
+| `var_data_2_in` | `int` | Optional input data (default 0). <br>For `HEC_SET_POSE` (8): **Slot ID (1–8)**. |
 | `var_data_3_in` | `int` | Optional input data (default 0). |
 | `var_data_4_in` | `int` | Optional input data (default 0). |
 
@@ -79,7 +79,7 @@ For full details, see [GRI Actions Documentation](https://doc.rc-cube.com/latest
 | **5** | `GET_NEXT_POSE` | Retrieve the next available part pose. |
 | **6** | `GET_RELATED_POSE` | Retrieve a related pose (e.g., approach point). |
 | **7** | `HEC_INIT` | Initialize [Hand-Eye Calibration](https://doc.rc-cube.com/latest/en/gri.html#hand-eye-calibration). Set `var_data_1_in` to the pipeline ID. |
-| **8** | `HEC_SET_POSE` | Send current pose for calibration. Set `var_data_1_in` to the pipeline ID and `var_data_2_in` to the slot ID (0–7). |
+| **8** | `HEC_SET_POSE` | Send current pose for calibration. Set `var_data_1_in` to the pipeline ID and `var_data_2_in` to the slot ID (1–8). |
 | **9** | `HEC_CALIBRATE` | Calculate calibration result. Set `var_data_1_in` to the pipeline ID. |
 
 ---

@@ -712,7 +712,7 @@ def hec_set_pose(
 
     Args:
         pipeline_id: Identifier for the calibration pipeline (sent in data1).
-        slot_id: The index (usually 1-based) for this calibration pose (sent in data2).
+        slot_id: Slot of this calibration pose, 1..8 (sent in data2).
         pose_to_set: The RobotPose object representing the robot's pose.
         debug: Enable detailed logging for this call.
 
