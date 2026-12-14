@@ -1,0 +1,48 @@
+# gri_polyscopex_helpers.script - one-line helpers for PolyScope X programs
+#
+# Goes into the same script node as gri_client.script (after it). PolyScope X only:
+# the waypoint struct (p, frame, q) does not exist on CB3 / e-Series.
+# The example programs call these helpers, so a program node stays one line long.
+
+# Connects and checks that the sensor is ready. Stops the program with a popup if not.
+def gri_open(server_ip):
+  if not gri_connect(server_ip):
+    popup("GRI: no connection to " + server_ip, "GRI Error", False, True, blocking=False)
+    sleep(0.5)
+    halt
+  end
+  if not gri_get_status():
+    popup("GRI: sensor not ready: " + gri_error_text(gri_last_error), "GRI Error", False, True, blocking=False)
+    sleep(0.5)
+    halt
+  end
+end
+
+# Stops the program with a popup if a GRI call failed. Usage:
+#   gri_require(gri_trigger_job_sync(0), "sync job")
+def gri_require(ok, what):
+  if not ok:
+    popup("GRI: " + what + ": " + gri_error_text(gri_last_error), "GRI Error", False, True, blocking=False)
+    sleep(0.5)
+    halt
+  end
+end
+
+# Waypoint of the last pose that GRI returned (robot base frame)
+def gri_grasp():
+  return struct(p = gri_last_pose, frame = "base", q = get_actual_joint_positions())
+end
+
+# The waypoint moved dz metres along the base z axis (positive = up)
+def gri_above(wp, dz):
+  gri_p = convert_pose(wp.p, wp.frame, "base")
+  return struct(p = p[gri_p[0], gri_p[1], gri_p[2] + dz, gri_p[3], gri_p[4], gri_p[5]], frame = "base", q = wp.q)
+end
+
+# The waypoint with the tool pointing straight down (base z), the rotation about z is kept
+def gri_tool_down(wp):
+  gri_p = convert_pose(wp.p, wp.frame, "base")
+  gri_rpy = rotvec2rpy([gri_p[3], gri_p[4], gri_p[5]])
+  gri_rv = rpy2rotvec([3.141592653589793, 0, gri_rpy[2]])
+  return struct(p = p[gri_p[0], gri_p[1], gri_p[2], gri_rv[0], gri_rv[1], gri_rv[2]], frame = "base", q = wp.q)
+end
