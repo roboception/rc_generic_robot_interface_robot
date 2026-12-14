@@ -58,7 +58,7 @@ The trigger functions and `gri_hec_set_pose` send the current flange pose
 and closes the socket; call `gri_connect` again.
 
 ```python
-gri_connect("192.168.0.10")
+gri_connect("1.2.3.4")
 if gri_trigger_job_sync(0):
   movel(gri_last_pose, a=0.5, v=0.1)
 else:
