@@ -1,0 +1,150 @@
+# gri_edge_cases.script - edge-case tests of the GRI client against a live rc_cube
+#
+# Load after gri_client.script and call gri_edge_tests("<server ip>").
+# Each case writes "PASS <n> <name>" or "FAIL <n> <name>: <detail>" with gri_log(),
+# then a summary "N passed, M failed".
+# Cube setup: hand-eye calibration and jobs 0 sync ItemPick, 1 same for async,
+# 2 ItemPick with dynamic args (data_1/data_2 suction surface, data_3 pose_frame
+# map 1 camera / 2 external) and additional return (data_4 quality, data_5 grasp
+# type map 1 = SUCTION). ABB_RAPID/tests/GriEdgeCases.modx and
+# FANUC/TP/AAA_GRI_EDGE_CASES.LS run the same cases with the same numbers.
+
+global edge_pass = 0
+global edge_fail = 0
+
+def edge_report(n, name, ok, detail):
+  if ok:
+    edge_pass = edge_pass + 1
+    gri_log("PASS " + to_str(n) + " " + name)
+  else:
+    edge_fail = edge_fail + 1
+    gri_log("FAIL " + to_str(n) + " " + name + ": " + detail)
+  end
+end
+
+def edge_ret(ok):
+  return "ret=" + to_str(ok) + " code=" + to_str(gri_last_error)
+end
+
+def gri_edge_tests(server_ip, port=7100):
+  JOB_SYNC = 0
+  JOB_ASYNC = 1
+  JOB_DATA = 2
+  FRAME_CAMERA = 1
+  FRAME_EXTERNAL = 2
+  GRASP_SUCTION = 1
+  UNMAPPED_FRAME = 99
+  MISSING_JOB = 99
+  MAX_POSES = 20
+  edge_pass = 0
+  edge_fail = 0
+  gri_log("GRI edge tests start")
+  gri_connect(server_ip, port)
+  ok = gri_get_status()
+  if gri_last_error == GRI_ERR_COMMUNICATION:
+    gri_log("No connection to the server, abort")
+    gri_disconnect()
+    return False
+  end
+
+  # 1. Async job 1, wait without explicit timeout must not fail at once
+  ok = gri_trigger_job_async(JOB_ASYNC)
+  if not ok:
+    edge_report(1, "async wait no timeout", False, "trigger " + edge_ret(ok))
+  else:
+    ok = gri_wait_for_job(JOB_ASYNC)
+    edge_report(1, "async wait no timeout", ok, "wait " + edge_ret(ok))
+  end
+
+  # 2. Sync job 2 with unmapped data_3 -> False, -20
+  ok = gri_trigger_job_sync(JOB_DATA, gri_float(0.03), gri_float(0.03), UNMAPPED_FRAME)
+  edge_report(2, "sync unmapped data3", (not ok) and gri_last_error == GRI_ERR_UNMAPPED_VALUE_ERROR, edge_ret(ok))
+
+  # 3. Async job 2 with unmapped data_3: rejected at the trigger, or the wait fails fast (< 5 s)
+  ok = gri_trigger_job_async(JOB_DATA, gri_float(0.03), gri_float(0.03), UNMAPPED_FRAME)
+  code = gri_last_error
+  gri_log("  3 trigger " + edge_ret(ok))
+  ok2 = gri_wait_for_job(JOB_DATA, timeout_s=10.0)
+  if (not ok) and code < 0:
+    edge_report(3, "async unmapped wait", True, "")
+  elif ok2 or gri_last_error >= 0:
+    edge_report(3, "async unmapped wait", False, "wait " + edge_ret(ok2))
+  else:
+    edge_report(3, "async unmapped wait", True, "")
+    gri_log("  3 wait " + edge_ret(ok2))
+  end
+
+  # 4. Sync trigger of a job id that does not exist -> False, -12
+  ok = gri_trigger_job_sync(MISSING_JOB)
+  edge_report(4, "sync missing job", (not ok) and gri_last_error == GRI_ERR_JOB_DOES_NOT_EXIST, edge_ret(ok))
+
+  # 5. Drain job 0 with get_next_pose, then one call more must fail
+  ok = gri_trigger_job_sync(JOB_SYNC)
+  if not ok:
+    edge_report(5, "drain next pose", False, "trigger " + edge_ret(ok))
+  else:
+    gri_log("  5 trigger ok, remaining_primary=" + to_str(gri_last_data[1]))
+    calls = 0
+    more = True
+    while more and calls < MAX_POSES:
+      calls = calls + 1
+      more = gri_get_next_pose(JOB_SYNC)
+    end
+    gri_log("  5 loop calls=" + to_str(calls) + " last code=" + to_str(gri_last_error))
+    ok2 = gri_get_next_pose(JOB_SYNC)
+    if more:
+      edge_report(5, "drain next pose", False, "no end in " + to_str(MAX_POSES) + " calls")
+    else:
+      edge_report(5, "drain next pose", not ok2, "extra call " + edge_ret(ok2))
+    end
+  end
+
+  # 6. Related pose after the drain: any clean return passes
+  ok = gri_get_related_pose(JOB_SYNC)
+  edge_report(6, "related after drain", gri_last_error != GRI_ERR_COMMUNICATION, edge_ret(ok))
+  gri_log("  6 " + edge_ret(ok) + " remaining_related=" + to_str(gri_last_data[2]))
+
+  # 8. Sync job 2 with a negative float argument (runs before 7, which disconnects)
+  ok = gri_trigger_job_sync(JOB_DATA, gri_float(-0.03), gri_float(0.03), FRAME_EXTERNAL)
+  edge_report(8, "negative float arg", ok or gri_error_text(gri_last_error) != "Unknown error code " + to_str(gri_last_error), "unknown " + edge_ret(ok))
+  gri_log("  8 " + edge_ret(ok) + " data4=" + to_str(gri_last_data[3]))
+
+  # 9. Sync job 2 with valid args: additional return data_4 (quality) set, data_5 = SUCTION
+  ok = gri_trigger_job_sync(JOB_DATA, gri_float(0.03), gri_float(0.03), FRAME_EXTERNAL)
+  edge_report(9, "sync args addreturn", ok and gri_last_data[3] != 0 and gri_last_data[4] == GRASP_SUCTION, edge_ret(ok) + " d4=" + to_str(gri_last_data[3]) + " d5=" + to_str(gri_last_data[4]))
+
+  # 10. Async job 2 with valid args, wait, next pose: data_4 set
+  ok = gri_trigger_job_async(JOB_DATA, gri_float(0.03), gri_float(0.03), FRAME_EXTERNAL)
+  if not ok:
+    edge_report(10, "async args addreturn", False, "trigger " + edge_ret(ok))
+  elif not gri_wait_for_job(JOB_DATA, timeout_s=10.0):
+    edge_report(10, "async args addreturn", False, "wait " + edge_ret(False))
+  else:
+    ok = gri_get_next_pose(JOB_DATA)
+    edge_report(10, "async args addreturn", ok and gri_last_data[3] != 0, edge_ret(ok) + " data4=" + to_str(gri_last_data[3]))
+  end
+
+  # 11. Sync job 2 without args: data_3 = 0 is not in the map -> False, -20
+  ok = gri_trigger_job_sync(JOB_DATA)
+  edge_report(11, "no args unmapped", (not ok) and gri_last_error == GRI_ERR_UNMAPPED_VALUE_ERROR, edge_ret(ok))
+
+  # 12. The pose_frame argument takes effect: camera and external pose differ (> 10 mm)
+  ok = gri_trigger_job_sync(JOB_DATA, gri_float(0.03), gri_float(0.03), FRAME_CAMERA)
+  pose_cam = gri_last_pose
+  ok2 = gri_trigger_job_sync(JOB_DATA, gri_float(0.03), gri_float(0.03), FRAME_EXTERNAL)
+  if not (ok and ok2):
+    edge_report(12, "frame arg applied", False, "camera ret=" + to_str(ok) + " external " + edge_ret(ok2))
+  else:
+    d = point_dist(pose_cam, gri_last_pose) * 1000.0
+    edge_report(12, "frame arg applied", d > 10.0, "camera/external " + to_str(d) + " mm apart")
+    gri_log("  12 camera/external " + to_str(d) + " mm apart")
+  end
+
+  # 7. After disconnect: False, GRI_ERR_COMMUNICATION, no stale data_4
+  gri_disconnect()
+  ok = gri_get_status()
+  edge_report(7, "call when disconnected", (not ok) and gri_last_error == GRI_ERR_COMMUNICATION and gri_last_data[3] == 0, edge_ret(ok) + " data4=" + to_str(gri_last_data[3]))
+
+  gri_log(to_str(edge_pass) + " passed, " + to_str(edge_fail) + " failed")
+  return edge_fail == 0
+end

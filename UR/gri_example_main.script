@@ -1,0 +1,124 @@
+# gri_example_main.script - example program for the GRI client (same steps as the
+# ABB ExampleMainModule and FANUC GRI_EXAMPLE_MAIN)
+#
+# Load after gri_client.script and call gri_example_main("<server ip>").
+# Jobs on the server: 0 sync, 1 async, 2 with dynamic arguments and additional
+# return (see "Dynamic arguments and additional return" in README_UR.md).
+# Output goes to the PolyScope log (gri_log). The robot does not move.
+
+# Logs up to max_poses next poses of the job; stops early once none remain
+def gri_example_log_next_poses(step, job_id, max_poses):
+  n = 1
+  while n <= max_poses:
+    if not gri_get_next_pose(job_id):
+      gri_log(step + ": no more poses (" + gri_error_text(gri_last_error) + ")")
+      break
+    end
+    gri_log(step + ": next pose " + to_str(n) + " " + gri_pose_text(gri_last_pose))
+    if gri_last_data[1] <= 0:
+      break
+    end
+    n = n + 1
+  end
+end
+
+def gri_example_main(server_ip):
+  JOB_SYNC = 0
+  JOB_ASYNC = 1
+  JOB_DATA = 2
+  # Map values of job 2 (must match the "maps" of that job)
+  FRAME_CAMERA = 1
+  FRAME_EXTERNAL = 2
+  GRASP_TYPE_SUCTION = 1
+  ITEM_TYPE_BAG = 1
+
+  if not gri_connect(server_ip):
+    gri_log("Cannot connect to the GRI server " + server_ip)
+    return False
+  end
+
+  # 1. Server status
+  if gri_get_status():
+    gri_log("Step 1: system ready")
+  else:
+    gri_log("Step 1: system not ready: " + gri_error_text(gri_last_error))
+  end
+
+  # 2. Sync job: first pose
+  if not gri_trigger_job_sync(JOB_SYNC):
+    gri_log("Step 2: sync job failed: " + gri_error_text(gri_last_error))
+    gri_disconnect()
+    return False
+  end
+  gri_log("Step 2: sync job pose " + gri_pose_text(gri_last_pose))
+  gri_log("  remaining primary=" + to_str(gri_last_data[1]) + " related=" + to_str(gri_last_data[2]))
+
+  # 3. Related pose of the first pose
+  if gri_get_related_pose(JOB_SYNC):
+    gri_log("Step 3: related pose " + gri_pose_text(gri_last_pose))
+  else:
+    gri_log("Step 3: no related pose (" + gri_error_text(gri_last_error) + ")")
+  end
+
+  # 4. Up to three more poses of the sync job
+  gri_example_log_next_poses("Step 4", JOB_SYNC, 3)
+
+  # 5. Async job
+  if not gri_trigger_job_async(JOB_ASYNC):
+    gri_log("Step 5: async trigger failed: " + gri_error_text(gri_last_error))
+    gri_disconnect()
+    return False
+  end
+  gri_log("Step 5: async job triggered")
+
+  # 6. Poll the status once
+  gri_log("Step 6: job status " + to_str(gri_get_job_status(JOB_ASYNC)) + " (2 running, 3 done, 4 failed)")
+
+  # 7. Wait for it
+  if not gri_wait_for_job(JOB_ASYNC, timeout_s=10.0, poll_s=0.5):
+    gri_log("Step 7: job wait failed: " + gri_error_text(gri_last_error))
+    gri_disconnect()
+    return False
+  end
+  gri_log("Step 7: async job done")
+
+  # 8. Poses of the async job
+  gri_example_log_next_poses("Step 8", JOB_ASYNC, 5)
+
+  # 9. Sync job 2 with dynamic arguments: suction surface 30 x 30 mm (float, in m),
+  #    poses in the robot base frame (map value). Additional return values follow.
+  if gri_trigger_job_sync(JOB_DATA, gri_float(0.03), gri_float(0.03), FRAME_EXTERNAL):
+    gri_log("Step 9: pose " + gri_pose_text(gri_last_pose))
+    gri_log("  quality=" + to_str(gri_to_float(gri_last_data[3])) + " grasp type=" + to_str(gri_last_data[4]))
+    if gri_last_data[4] == GRASP_TYPE_SUCTION:
+      gri_log("  grasp type is SUCTION")
+    end
+    gri_log("  detection time (int)=" + to_str(gri_last_data[5]) + " s")
+    if gri_get_related_pose(JOB_DATA):
+      gri_log("  bounding box x=" + to_str(gri_to_float(gri_last_data[6]) * 1000.0) + " y=" + to_str(gri_to_float(gri_last_data[7]) * 1000.0) + " z=" + to_str(gri_to_float(gri_last_data[8]) * 1000.0) + " mm")
+      if gri_last_data[9] == ITEM_TYPE_BAG:
+        gri_log("  item type is BAG")
+      end
+    else:
+      gri_log("  related pose failed: " + gri_error_text(gri_last_error))
+    end
+  else:
+    gri_log("Step 9: sync job failed: " + gri_error_text(gri_last_error))
+  end
+
+  # 10. Async job 2 with dynamic arguments, poses in the camera frame
+  if gri_trigger_job_async(JOB_DATA, gri_float(0.02), gri_float(0.02), FRAME_CAMERA):
+    if gri_wait_for_job(JOB_DATA, timeout_s=10.0) and gri_get_next_pose(JOB_DATA):
+      gri_log("Step 10: camera frame pose " + gri_pose_text(gri_last_pose))
+      gri_log("  quality=" + to_str(gri_to_float(gri_last_data[3])))
+    else:
+      gri_log("Step 10: failed: " + gri_error_text(gri_last_error))
+    end
+  else:
+    gri_log("Step 10: async job failed: " + gri_error_text(gri_last_error))
+  end
+
+  gri_log("Example finished")
+  gri_disconnect()
+  return True
+end

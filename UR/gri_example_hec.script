@@ -1,0 +1,52 @@
+# gri_example_hec.script - hand-eye calibration through the GRI client
+#
+# Load after gri_client.script, teach the eight poses below (TCP poses in the base
+# frame, calibration grid fully visible in each), then call gri_example_hec("<server ip>").
+# The robot moves to each pose with movej, records it in slot 1..8 and computes the
+# calibration at the end. movej drives the active TCP to a pose, so teach the poses
+# with the same TCP active as when you run this. The flange pose that goes to the
+# server is always read from the robot, so the calibration does not depend on the TCP.
+# Same flow as the ABB HandEyeCalibrationExample and FANUC GRI_EXAMPLE_HEC.
+
+global HEC_PIPELINE_ID = 1
+global HEC_POSES = [p[0, 0, 0, 0, 0, 0], p[0, 0, 0, 0, 0, 0], p[0, 0, 0, 0, 0, 0], p[0, 0, 0, 0, 0, 0], p[0, 0, 0, 0, 0, 0], p[0, 0, 0, 0, 0, 0], p[0, 0, 0, 0, 0, 0], p[0, 0, 0, 0, 0, 0]]
+
+def gri_example_hec(server_ip):
+  slot = 1
+  while slot <= 8:
+    if norm(HEC_POSES[slot - 1]) == 0:
+      popup("Teach HEC_POSES[0..7] first, pose " + to_str(slot - 1) + " is empty", "GRI hand-eye calibration", error=True)
+      return False
+    end
+    slot = slot + 1
+  end
+  if not gri_connect(server_ip):
+    gri_log("Cannot connect to the GRI server " + server_ip)
+    return False
+  end
+  if not gri_hec_init(HEC_PIPELINE_ID):
+    gri_log("HEC init failed: " + gri_error_text(gri_last_error))
+    gri_disconnect()
+    return False
+  end
+  slot = 1
+  while slot <= 8:
+    movej(HEC_POSES[slot - 1], a=0.5, v=0.2)
+    sleep(1.0)  # let the robot settle before the image is taken
+    if not gri_hec_set_pose(HEC_PIPELINE_ID, slot):
+      gri_log("HEC set pose failed in slot " + to_str(slot) + ": " + gri_error_text(gri_last_error))
+      gri_disconnect()
+      return False
+    end
+    gri_log("HEC pose " + to_str(slot) + " recorded")
+    slot = slot + 1
+  end
+  if not gri_hec_calibrate(HEC_PIPELINE_ID):
+    gri_log("HEC calibrate failed: " + gri_error_text(gri_last_error))
+    gri_disconnect()
+    return False
+  end
+  gri_log("Hand-eye calibration done")
+  gri_disconnect()
+  return True
+end

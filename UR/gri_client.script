@@ -1,0 +1,426 @@
+# gri_client.script - Roboception Generic Robot Interface (GRI) client for UR robots
+#
+# Talks to the GRI server of an rc_cube / rc_visard (TCP port 7100, protocol V1,
+# pose format AXIS_ANGLE_RAD = UR's p[x, y, z, rx, ry, rz]).
+# Load this file once in the program (PolyScope: Script node "File", or the
+# installation's script), then call the gri_* functions. See README_UR.md.
+#
+# Every request function returns True on success and leaves the full response in
+# the gri_last_* globals:
+#   gri_last_error      error code (0 = ok, < 0 error, > 0 warning, -100 = no connection)
+#   gri_last_pose       returned pose, p[m, m, m, rad, rad, rad] (base frame for "external")
+#   gri_last_data       data_1..data_10 as list index 0..9 (raw int32 values)
+#                         data_1 node return code, data_2 remaining primary poses
+#                         (job status / ready flag for those actions),
+#                         data_3 remaining related poses, data_4..data_10 additional return
+# Float values (dynamic args of type float, additional return of a float field) are
+# sent as value * 1e6: use gri_float(x) to send, gri_to_float(raw) to read.
+
+# ---- Actions ----
+global GRI_ACTION_STATUS = 1
+global GRI_ACTION_TRIGGER_JOB_SYNC = 2
+global GRI_ACTION_TRIGGER_JOB_ASYNC = 3
+global GRI_ACTION_GET_JOB_STATUS = 4
+global GRI_ACTION_GET_NEXT_POSE = 5
+global GRI_ACTION_GET_RELATED_POSE = 6
+global GRI_ACTION_HEC_INIT = 7
+global GRI_ACTION_HEC_SET_POSE = 8
+global GRI_ACTION_HEC_CALIBRATE = 9
+
+global GRI_POSE_FORMAT_AXIS_ANGLE_RAD = 3
+
+# ---- Job status (data_2 of GET_JOB_STATUS) ----
+global GRI_JOB_STATUS_UNKNOWN = 0
+global GRI_JOB_STATUS_INACTIVE = 1
+global GRI_JOB_STATUS_RUNNING = 2
+global GRI_JOB_STATUS_DONE = 3
+global GRI_JOB_STATUS_FAILED = 4
+
+# ---- Error codes ----
+global GRI_ERR_NO_ERROR = 0
+global GRI_ERR_JOB_DOES_NOT_EXIST = -12
+global GRI_ERR_TYPE_CONVERSION_ERROR = -19
+global GRI_ERR_UNMAPPED_VALUE_ERROR = -20
+global GRI_ERR_COMMUNICATION = -100
+# Warnings
+global GRI_WARN_NO_POSES_FOUND = 1
+global GRI_WARN_NO_RELATED_POSES = 2
+global GRI_WARN_NO_RETURN_SPECIFIED = 3
+global GRI_WARN_JOB_STILL_RUNNING = 4
+global GRI_WARN_MISSING_ADDITIONAL_DATA = 5
+
+# ---- Results of the last request ----
+global GRI_NO_POSE = p[0, 0, 0, 0, 0, 0]
+global gri_last_error = GRI_ERR_COMMUNICATION
+global gri_last_pose = GRI_NO_POSE
+global gri_last_data = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+global gri_connected = False
+global GRI_SOCKET = "gri"
+global GRI_TIMEOUT_S = 10.0
+# gri_log() writes to the PolyScope log; set to an open socket's name to copy each line there
+global gri_log_socket = ""
+
+def gri_log(msg):
+  textmsg(msg)
+  if gri_log_socket != "":
+    socket_send_line(msg, gri_log_socket)
+  end
+end
+
+def gri_pose_text(pose):
+  return "x=" + to_str(pose[0] * 1000.0) + " y=" + to_str(pose[1] * 1000.0) + " z=" + to_str(pose[2] * 1000.0) + " mm rx=" + to_str(pose[3]) + " ry=" + to_str(pose[4]) + " rz=" + to_str(pose[5])
+end
+
+def gri_error_text(code):
+  if code == 0:
+    return "OK"
+  elif code == -1:
+    return "Unknown error"
+  elif code == -2:
+    return "Internal error"
+  elif code == -3:
+    return "API not reachable"
+  elif code == -4:
+    return "API response error"
+  elif code == -5:
+    return "Pipeline not available"
+  elif code == -6:
+    return "Invalid request"
+  elif code == -7:
+    return "Invalid request length"
+  elif code == -8:
+    return "Invalid action"
+  elif code == -9:
+    return "Processing timeout"
+  elif code == -10:
+    return "Unknown protocol version"
+  elif code == -11:
+    return "Wrong protocol for job"
+  elif code == -12:
+    return "Job does not exist"
+  elif code == -13:
+    return "Misconfigured job"
+  elif code == -14:
+    return "HEC config error"
+  elif code == -15:
+    return "HEC init error"
+  elif code == -16:
+    return "HEC set pose error"
+  elif code == -17:
+    return "HEC calibrate error"
+  elif code == -18:
+    return "HEC insufficient detection"
+  elif code == -19:
+    return "Type conversion error (dynamic argument)"
+  elif code == -20:
+    return "Unmapped value (dynamic argument)"
+  elif code == -100:
+    return "No connection to the GRI server"
+  elif code == 1:
+    return "No poses found"
+  elif code == 2:
+    return "No related poses"
+  elif code == 3:
+    return "No return specified"
+  elif code == 4:
+    return "Job still running"
+  elif code == 5:
+    return "Missing additional data"
+  end
+  return "Unknown error code " + to_str(code)
+end
+
+# ---- Value conversion ----
+# value * 1e6, rounded to the nearest integer (for float dynamic arguments)
+def gri_float(x):
+  if x < 0:
+    return -floor(-x * 1000000.0 + 0.5)
+  end
+  return floor(x * 1000000.0 + 0.5)
+end
+
+# raw int32 from the server -> float (for float additional return values)
+def gri_to_float(raw):
+  return raw / 1000000.0
+end
+
+# ---- Connection ----
+def gri_connect(ip, port=7100):
+  socket_close(GRI_SOCKET)
+  gri_connected = socket_open(ip, port, GRI_SOCKET)
+  if gri_connected:
+    gri_last_error = GRI_ERR_NO_ERROR
+  else:
+    gri_last_error = GRI_ERR_COMMUNICATION
+  end
+  return gri_connected
+end
+
+def gri_disconnect():
+  socket_close(GRI_SOCKET)
+  gri_connected = False
+end
+
+# ---- Sending bytes ----
+# socket_send_byte sends one TCP packet per byte, which a slow or filtered network can split
+# or delay. The request bytes are collected into groups of four and sent with one
+# socket_send_int each: it sends big endian, so the four bytes go out in the order they were
+# put. The protocol's own fields are little endian (gri_send_int, gri_read_int).
+global gri_word = 0
+global gri_word_n = 0
+
+def gri_put_byte(b):
+  gri_word = gri_word * 256 + b
+  gri_word_n = gri_word_n + 1
+  if gri_word_n == 4:
+    if gri_word >= 2147483648.0:
+      gri_word = gri_word - 4294967296.0
+    end
+    socket_send_int(gri_word, GRI_SOCKET)
+    gri_word = 0
+    gri_word_n = 0
+  end
+end
+
+# Sends the bytes still waiting (fewer than four) one by one
+def gri_flush_bytes():
+  while gri_word_n > 0:
+    # shift the first waiting byte out of the big endian word
+    gri_scale = 1
+    gri_k = 1
+    while gri_k < gri_word_n:
+      gri_scale = gri_scale * 256
+      gri_k = gri_k + 1
+    end
+    gri_first = floor(gri_word / gri_scale)
+    socket_send_byte(gri_first, GRI_SOCKET)
+    gri_word = gri_word - gri_first * gri_scale
+    gri_word_n = gri_word_n - 1
+  end
+end
+
+def gri_send_int(value, n_bytes):
+  # value: integer that fits into n_bytes; negative values as two's complement
+  gri_u = floor(value)
+  if gri_u < 0:
+    gri_u = gri_u + 4294967296.0
+  end
+  gri_i = 0
+  while gri_i < n_bytes:
+    gri_q = floor(gri_u / 256.0)
+    gri_put_byte(floor(gri_u - gri_q * 256.0))
+    gri_u = gri_q
+    gri_i = gri_i + 1
+  end
+end
+
+# Reads n_bytes (1..4) little endian; signed: two's complement.
+# Returns the value; gri_read_ok is False if the bytes did not arrive.
+global gri_read_ok = False
+def gri_read_int(n_bytes, signed):
+  gri_b = socket_read_byte_list(n_bytes, GRI_SOCKET, GRI_TIMEOUT_S)
+  gri_read_ok = gri_b[0] == n_bytes
+  if not gri_read_ok:
+    gri_log("GRI: short read, wanted " + to_str(n_bytes) + " bytes, got " + to_str(gri_b[0]))
+    return 0
+  end
+  gri_value = 0
+  gri_scale = 1
+  gri_i = 1
+  while gri_i <= n_bytes:
+    gri_v = gri_b[gri_i]
+    if gri_v < 0:
+      gri_v = gri_v + 256
+    end
+    gri_value = gri_value + gri_v * gri_scale
+    gri_scale = gri_scale * 256
+    gri_i = gri_i + 1
+  end
+  if signed and gri_value >= gri_scale / 2:
+    gri_value = gri_value - gri_scale
+  end
+  return gri_value
+end
+
+# ---- Request / response ----
+# pose: p[...] in m / rad (current robot pose, HEC pose) or GRI_NO_POSE
+def gri_send_request(action, job_id, pose, d1, d2, d3, d4):
+  gri_word = 0
+  gri_word_n = 0
+  gri_put_byte(71)  # 'G'
+  gri_put_byte(82)  # 'R'
+  gri_put_byte(73)  # 'I'
+  gri_put_byte(0)
+  gri_put_byte(1)   # protocol version
+  gri_put_byte(54)  # request length
+  gri_put_byte(GRI_POSE_FORMAT_AXIS_ANGLE_RAD)
+  gri_put_byte(action)
+  gri_send_int(job_id, 2)
+  # position m -> mm, all pose values * 1e6
+  gri_send_int(gri_float(pose[0] * 1000.0), 4)
+  gri_send_int(gri_float(pose[1] * 1000.0), 4)
+  gri_send_int(gri_float(pose[2] * 1000.0), 4)
+  gri_send_int(gri_float(pose[3]), 4)
+  gri_send_int(gri_float(pose[4]), 4)
+  gri_send_int(gri_float(pose[5]), 4)
+  gri_send_int(0, 4)
+  gri_send_int(d1, 4)
+  gri_send_int(d2, 4)
+  gri_send_int(d3, 4)
+  gri_send_int(d4, 4)
+  gri_flush_bytes()
+end
+
+# Reads the 80-byte response into gri_last_*; False if it did not arrive complete
+def gri_read_response():
+  gri_header = socket_read_byte_list(8, GRI_SOCKET, GRI_TIMEOUT_S)
+  if gri_header[0] != 8:
+    gri_log("GRI: short response header, got " + to_str(gri_header[0]) + " of 8 bytes")
+    return False
+  end
+  if gri_header[1] != 71 or gri_header[2] != 82 or gri_header[3] != 73:
+    return False
+  end
+  gri_job_id = gri_read_int(2, False)
+  if not gri_read_ok:
+    return False
+  end
+  gri_error_code = gri_read_int(2, True)
+  if not gri_read_ok:
+    return False
+  end
+  gri_v = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  gri_i = 0
+  while gri_i < 7:
+    gri_raw = gri_read_int(4, True)
+    if not gri_read_ok:
+      return False
+    end
+    gri_v[gri_i] = gri_to_float(gri_raw)
+    gri_i = gri_i + 1
+  end
+  gri_data = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  gri_i = 0
+  while gri_i < 10:
+    gri_raw = gri_read_int(4, True)
+    if not gri_read_ok:
+      return False
+    end
+    gri_data[gri_i] = gri_raw
+    gri_i = gri_i + 1
+  end
+  gri_last_error = gri_error_code
+  gri_last_pose = p[gri_v[0] / 1000.0, gri_v[1] / 1000.0, gri_v[2] / 1000.0, gri_v[3], gri_v[4], gri_v[5]]
+  gri_last_data = gri_data
+  return True
+end
+
+def gri_clear_last():
+  gri_last_error = GRI_ERR_COMMUNICATION
+  gri_last_pose = GRI_NO_POSE
+  gri_last_data = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+end
+
+# Sends one request and reads its response. False on a communication failure:
+# gri_last_error is then GRI_ERR_COMMUNICATION, gri_last_data all 0 and the
+# connection closed, so the API functions below need not check the return value.
+def gri_transact(action, job_id, pose, d1=0, d2=0, d3=0, d4=0):
+  gri_clear_last()
+  if not gri_connected:
+    return False
+  end
+  gri_send_request(action, job_id, pose, d1, d2, d3, d4)
+  if not gri_read_response():
+    gri_clear_last()
+    gri_disconnect()
+    return False
+  end
+  return True
+end
+
+# Success of a pose request: no error, or only warning MISSING_ADDITIONAL_DATA
+def gri_pose_ok():
+  return gri_last_error == GRI_ERR_NO_ERROR or gri_last_error == GRI_WARN_MISSING_ADDITIONAL_DATA
+end
+
+# ---- User API ----
+
+# True if the server is ready (data_2 = 1)
+def gri_get_status():
+  gri_transact(GRI_ACTION_STATUS, 0, GRI_NO_POSE)
+  return gri_last_error == GRI_ERR_NO_ERROR and gri_last_data[1] == 1
+end
+
+# Runs the job and waits for it. First pose in gri_last_pose; data_1..data_4 are
+# the job's dynamic arguments (raw int32, gri_float() for float arguments).
+# Sends the current flange pose along (needed for a robot-mounted camera).
+def gri_trigger_job_sync(job_id, d1=0, d2=0, d3=0, d4=0):
+  gri_transact(GRI_ACTION_TRIGGER_JOB_SYNC, job_id, get_actual_tool_flange_pose(), d1, d2, d3, d4)
+  return gri_pose_ok()
+end
+
+# Starts the job and returns at once; then gri_wait_for_job / gri_get_job_status
+def gri_trigger_job_async(job_id, d1=0, d2=0, d3=0, d4=0):
+  gri_transact(GRI_ACTION_TRIGGER_JOB_ASYNC, job_id, get_actual_tool_flange_pose(), d1, d2, d3, d4)
+  return gri_last_error == GRI_ERR_NO_ERROR
+end
+
+# Returns GRI_JOB_STATUS_*. A job that failed (e.g. bad dynamic argument) returns
+# GRI_JOB_STATUS_FAILED with its error code in gri_last_error.
+def gri_get_job_status(job_id):
+  gri_transact(GRI_ACTION_GET_JOB_STATUS, job_id, GRI_NO_POSE)
+  if gri_last_error < 0 and gri_last_data[1] != GRI_JOB_STATUS_FAILED:
+    return GRI_JOB_STATUS_UNKNOWN
+  end
+  return gri_last_data[1]
+end
+
+# True once the job is DONE; False on timeout (gri_last_error stays as last read),
+# on a failed job or a communication error (gri_last_error < 0)
+def gri_wait_for_job(job_id, timeout_s=10.0, poll_s=0.5):
+  gri_waited = 0.0
+  while True:
+    gri_status = gri_get_job_status(job_id)
+    if gri_status == GRI_JOB_STATUS_DONE:
+      return True
+    end
+    if gri_status == GRI_JOB_STATUS_FAILED or gri_last_error < 0:
+      return False
+    end
+    if gri_waited >= timeout_s:
+      return False
+    end
+    sleep(poll_s)
+    gri_waited = gri_waited + poll_s
+  end
+  return False
+end
+
+# Next primary pose of the job in gri_last_pose
+def gri_get_next_pose(job_id):
+  gri_transact(GRI_ACTION_GET_NEXT_POSE, job_id, GRI_NO_POSE)
+  return gri_pose_ok()
+end
+
+# Next related pose of the current primary pose in gri_last_pose
+def gri_get_related_pose(job_id):
+  gri_transact(GRI_ACTION_GET_RELATED_POSE, job_id, GRI_NO_POSE)
+  return gri_pose_ok()
+end
+
+# ---- Hand-eye calibration ----
+def gri_hec_init(pipeline_id):
+  gri_transact(GRI_ACTION_HEC_INIT, 0, GRI_NO_POSE, pipeline_id)
+  return gri_last_error == GRI_ERR_NO_ERROR
+end
+
+# Records the current flange pose for the calibration slot (1..8)
+def gri_hec_set_pose(pipeline_id, slot):
+  gri_transact(GRI_ACTION_HEC_SET_POSE, 0, get_actual_tool_flange_pose(), pipeline_id, slot)
+  return gri_last_error == GRI_ERR_NO_ERROR
+end
+
+def gri_hec_calibrate(pipeline_id):
+  gri_transact(GRI_ACTION_HEC_CALIBRATE, 0, GRI_NO_POSE, pipeline_id)
+  return gri_last_error == GRI_ERR_NO_ERROR
+end

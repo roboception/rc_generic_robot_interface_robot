@@ -37,6 +37,13 @@ Complete TMflow Component and TMScript implementation for Techman robot controll
 - Handles TCP/IP communication and binary protocol parsing automatically
 - Includes full source code for advanced TMScript customization
 
+### Universal Robots
+Complete URScript client for UR controllers, no URCap needed.  
+[View UR Documentation](UR/README_UR.md)  
+- Runs on CB3, e-Series and PolyScope X; run on a real UR Gen7 with PolyScope X 10.15
+- All Interface Actions, dynamic arguments and additional return values as `gri_*` function calls
+- PolyScope X example programs for the main flow and hand-eye calibration in `UR/polyscopex`
+
 ### Python Reference Implementation
 Complete Python reference implementation demonstrating the GRI protocol.  
 [View Python Documentation](Python/README_Python.md)  
